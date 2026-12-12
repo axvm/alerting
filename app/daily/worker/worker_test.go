@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -236,17 +237,25 @@ func TestFundamentalsAreFetchedOncePerSymbolAndEndpointCheapestFirst(t *testing.
 	w.addRule("r2", gated, "AAPL", "MSFT")
 	w.addRule("r3", gated, "MSFT")
 	worker := newWorker(w)
+	// Room for two calls a cycle: the two 20-credit earnings calls go
+	// before the 50-credit statistics call, which waits for the next cycle.
+	worker.fundamentals = 2
 
+	if err := worker.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first := append([]string(nil), w.fundamentalFetches...)
+	sort.Strings(first)
+	if len(first) != 2 || first[0] != "earnings AAPL" || first[1] != "earnings MSFT" {
+		t.Fatalf("first cycle fetched %v, want the two earnings calls", first)
+	}
 	for range 2 {
 		if err := worker.Cycle(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(w.fundamentalFetches) != 3 {
-		t.Fatalf("fetches = %v, want three: earnings for two symbols, statistics for one", w.fundamentalFetches)
-	}
-	if last := w.fundamentalFetches[2]; last != "statistics AAPL" {
-		t.Fatalf("fetches = %v, want the 50-credit statistics call after the 20-credit earnings calls", w.fundamentalFetches)
+	if len(w.fundamentalFetches) != 3 || w.fundamentalFetches[2] != "statistics AAPL" {
+		t.Fatalf("fetches = %v, want statistics once, after the earnings calls, and nothing twice", w.fundamentalFetches)
 	}
 	// Only MSFT has a surprise below 5; AAPL has no value, so it is false.
 	fired := w.firings()

@@ -56,11 +56,17 @@ type Worker struct {
 	log       *slog.Logger
 	now       func() time.Time
 	every     time.Duration
+	// How much one cycle refreshes at most.
+	symbols      int
+	fundamentals int
 }
 
 // New returns a daily worker.
 func New(store Store, data Data, committer Committer, log *slog.Logger) *Worker {
-	return &Worker{store: store, data: data, committer: committer, log: log, now: time.Now, every: cycleEvery}
+	return &Worker{
+		store: store, data: data, committer: committer, log: log, now: time.Now, every: cycleEvery,
+		symbols: symbolsPerCycle, fundamentals: fundamentalsPerCycle,
+	}
 }
 
 // Run cycles until ctx is cancelled.
@@ -91,7 +97,7 @@ func (w *Worker) Cycle(ctx context.Context) error {
 }
 
 func (w *Worker) refreshCandles(ctx context.Context, today time.Time) error {
-	symbols, err := w.store.StaleSymbols(ctx, today, symbolsPerCycle)
+	symbols, err := w.store.StaleSymbols(ctx, today, w.symbols)
 	if err != nil {
 		return err
 	}
@@ -138,8 +144,8 @@ func (w *Worker) refreshFundamentals(ctx context.Context, today time.Time) error
 	sort.SliceStable(calls, func(i, j int) bool {
 		return market.FundamentalCost(calls[i].endpoint) < market.FundamentalCost(calls[j].endpoint)
 	})
-	if len(calls) > fundamentalsPerCycle {
-		calls = calls[:fundamentalsPerCycle]
+	if len(calls) > w.fundamentals {
+		calls = calls[:w.fundamentals]
 	}
 	w.each(ctx, len(calls), func(i int) {
 		if _, err := w.data.Fundamentals(ctx, calls[i].symbol, calls[i].endpoint, market.Background); err != nil && ctx.Err() == nil {
