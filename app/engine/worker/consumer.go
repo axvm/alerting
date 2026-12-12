@@ -23,7 +23,7 @@ type Evaluator interface {
 	Handle(msg event.Envelope, offset int64, fx *engine.Effects)
 	Finish(fx *engine.Effects)
 	TakeWarmRequests() []engine.WarmRequest
-	ApplyWarmup(req engine.WarmRequest, candles []engine.Candle)
+	ApplyWarmup(req engine.WarmRequest, candles []engine.Candle) (again bool)
 }
 
 // Committer durably stores a batch's effects together with its offsets.
@@ -58,7 +58,7 @@ func NewConsumer(client *kgo.Client, evaluator Evaluator, committer Committer, h
 // restart and reload it.
 func (c *Consumer) Run(ctx context.Context) error {
 	for {
-		c.applyLoadedHistory()
+		c.applyLoadedHistory(ctx)
 
 		pollCtx, cancel := context.WithTimeout(ctx, pollWait)
 		fetches := c.client.PollFetches(pollCtx)
@@ -87,7 +87,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 
 		if c.warmer != nil {
 			for _, req := range c.evaluator.TakeWarmRequests() {
-				c.warmer.request(ctx, req)
+				c.warmer.request(ctx, req, 0)
 			}
 		}
 
@@ -103,14 +103,18 @@ func (c *Consumer) Run(ctx context.Context) error {
 	}
 }
 
-func (c *Consumer) applyLoadedHistory() {
+func (c *Consumer) applyLoadedHistory(ctx context.Context) {
 	if c.warmer == nil {
 		return
 	}
 	for {
 		select {
 		case result := <-c.warmer.results:
-			c.evaluator.ApplyWarmup(result.req, result.candles)
+			if c.evaluator.ApplyWarmup(result.req, result.candles) {
+				c.log.Info("indicator history lags the market, fetching again", "symbol", result.req.Symbol, "interval", result.req.Interval)
+				c.warmer.request(ctx, result.req, c.warmer.catchUp)
+				continue
+			}
 			c.log.Info("indicator history loaded", "symbol", result.req.Symbol, "interval", result.req.Interval, "candles", len(result.candles))
 		default:
 			return

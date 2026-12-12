@@ -24,7 +24,7 @@ func TestWarmerRetriesUntilHistoryLoads(t *testing.T) {
 	w.retryAfter = 5 * time.Millisecond
 
 	req := engine.WarmRequest{Symbol: "BTC/USD", Interval: "5min"}
-	w.request(context.Background(), req)
+	w.request(context.Background(), req, 0)
 
 	select {
 	case result := <-w.results:
@@ -54,7 +54,7 @@ func TestWarmerStopsWithTheContext(t *testing.T) {
 	w.retryAfter = 5 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
-	w.request(ctx, engine.WarmRequest{Symbol: "BTC/USD", Interval: "5min"})
+	w.request(ctx, engine.WarmRequest{Symbol: "BTC/USD", Interval: "5min"}, 0)
 	time.Sleep(30 * time.Millisecond)
 	cancel()
 	time.Sleep(20 * time.Millisecond)

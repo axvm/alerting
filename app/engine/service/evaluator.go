@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -24,6 +25,14 @@ var streamIntervals = map[string]time.Duration{
 
 // maxPendingCloses bounds what a series buffers while its history loads.
 const maxPendingCloses = 2000
+
+// maxWarmAttempts bounds how often history is fetched again because it does
+// not reach the candle that has just closed. The market publishes a closed
+// candle some tens of seconds late; a market that is shut never does.
+const maxWarmAttempts = 4
+
+// nothingCovered is series.covered when no history was fed.
+const nothingCovered = math.MinInt64
 
 // Evaluator owns the state of every symbol. It is not safe for concurrent
 // use: one goroutine feeds it records in partition order.
@@ -85,23 +94,28 @@ type series struct {
 	cur, prev     float64
 	curOK, prevOK bool
 
-	// While warming the series has no value: closes are buffered until the
-	// market history arrives and is fed in ahead of them.
-	warming bool
-	pending []float64
-	// since is the first candle bucket the engine closes itself for this
-	// series; older candles come from the market history.
-	since int64
-	// ticked is whether a tick arrived since warming began.
-	ticked bool
-	// skipClose drops the next close because history already contains it.
-	skipClose bool
+	// While warming the series has no value: the candles the engine closes
+	// are buffered until the market history arrives and is fed in ahead of
+	// them.
+	warming  bool
+	pending  []ownClose
+	attempts int
+	// covered is the last candle the market history supplied. The engine's
+	// own close of that candle or an older one is not fed again.
+	covered int64
+}
+
+// ownClose is a candle the engine closed itself.
+type ownClose struct {
+	bucket int64
+	price  float64
 }
 
 type storedSeries struct {
-	Calc  json.RawMessage `json:"calc"`
-	Cur   float64         `json:"cur"`
-	CurOK bool            `json:"cur_ok"`
+	Calc    json.RawMessage `json:"calc"`
+	Cur     float64         `json:"cur"`
+	CurOK   bool            `json:"cur_ok"`
+	Covered int64           `json:"covered"`
 }
 
 // view reads a symbol's operand values at the latest tick or at the one
@@ -240,18 +254,19 @@ func (e *Evaluator) apply(tick event.Tick, seq int64, fx *engine.Effects) {
 	// the price of the tick before, which is still in st.price here.
 	for _, s := range st.order {
 		s.prev, s.prevOK = s.cur, s.curOK
-		s.ticked = true
-		if !st.hasTick || bucket(tick.Timestamp, s.interval) <= bucket(st.lastTick, s.interval) {
+		if !st.hasTick {
+			continue
+		}
+		closed := bucket(st.lastTick, s.interval)
+		if bucket(tick.Timestamp, s.interval) <= closed {
 			continue
 		}
 		switch {
-		case s.skipClose:
-			s.skipClose = false
 		case s.warming:
 			if len(s.pending) < maxPendingCloses {
-				s.pending = append(s.pending, st.price)
+				s.pending = append(s.pending, ownClose{bucket: closed, price: st.price})
 			}
-		default:
+		case closed > s.covered:
 			s.calc.Update(st.price)
 			s.cur, s.curOK = s.calc.Value()
 			e.dirty[tick.Symbol] = st
@@ -299,7 +314,7 @@ func (e *Evaluator) Finish(fx *engine.Effects) {
 				e.log.Error("could not encode indicator state", "symbol", name, "series", s.key, "error", err)
 				continue
 			}
-			stored[s.key] = storedSeries{Calc: calc, Cur: s.cur, CurOK: s.curOK}
+			stored[s.key] = storedSeries{Calc: calc, Cur: s.cur, CurOK: s.curOK, Covered: s.covered}
 		}
 		encoded, err := json.Marshal(stored)
 		if err != nil {
@@ -319,39 +334,54 @@ func (e *Evaluator) TakeWarmRequests() []engine.WarmRequest {
 }
 
 // ApplyWarmup feeds a symbol's market history, oldest first, into every
-// series that is waiting for it at that interval, followed by the closes the
-// engine saw meanwhile. After it the series has a value.
-func (e *Evaluator) ApplyWarmup(req engine.WarmRequest, candles []engine.Candle) {
+// series that is waiting for it at that interval, followed by the later
+// candles the engine closed itself. After it the series has a value.
+//
+// It reports true when the history should be fetched again instead: it does
+// not yet contain the candle that has just closed, and joining it to the
+// engine's own candles now would leave that candle out.
+func (e *Evaluator) ApplyWarmup(req engine.WarmRequest, candles []engine.Candle) (again bool) {
 	st := e.symbols[req.Symbol]
 	if st == nil {
-		return
+		return false
 	}
 	for _, s := range st.order {
 		if !s.warming || s.intervalName != req.Interval {
 			continue
 		}
+		// The candle open now is the engine's to close, whatever the
+		// history says about it.
+		open := bucket(e.now(), s.interval)
+		last := int64(nothingCovered)
+		for _, candle := range candles {
+			if b := bucket(candle.Start, s.interval); b < open {
+				last = max(last, b)
+			}
+		}
+		if s.attempts++; last < open-1 && s.attempts < maxWarmAttempts {
+			again = true
+			continue
+		}
+
 		calc, err := newCalculator(s.key)
 		if err != nil {
 			continue
 		}
-
-		// With no tick since warming began the engine has closed nothing
-		// itself, so history may run right up to the candle open now.
-		if !s.ticked {
-			s.startOwnCandles(st, e.now())
-		}
 		for _, candle := range candles {
-			if bucket(candle.Start, s.interval) < s.since {
+			if bucket(candle.Start, s.interval) <= last {
 				calc.Update(candle.Close)
 			}
 		}
-		for _, closePrice := range s.pending {
-			calc.Update(closePrice)
+		for _, own := range s.pending {
+			if own.bucket > last {
+				calc.Update(own.price)
+			}
 		}
-		s.calc, s.pending, s.warming = calc, nil, false
+		s.calc, s.pending, s.warming, s.covered = calc, nil, false, last
 		s.cur, s.curOK = calc.Value()
 		e.dirty[req.Symbol] = st
 	}
+	return again
 }
 
 func bucket(t time.Time, interval time.Duration) int64 {
@@ -412,13 +442,14 @@ func (e *Evaluator) track(symbol string, st *symbolState, ind condition.Indicato
 		e.log.Error("skipped an indicator that does not build", "series", ind.Key(), "error", err)
 		return
 	}
-	s := &series{key: ind.Key(), intervalName: ind.Interval, interval: interval, calc: calc, refs: 1}
+	s := &series{key: ind.Key(), intervalName: ind.Interval, interval: interval, calc: calc, refs: 1, covered: nothingCovered}
 
 	restored := false
 	if saved, ok := st.stored[s.key]; ok {
 		if err := json.Unmarshal(saved.Calc, s.calc); err == nil {
 			s.cur, s.curOK = saved.Cur, saved.CurOK
 			s.prev, s.prevOK = saved.Cur, saved.CurOK
+			s.covered = saved.Covered
 			restored = true
 		}
 	}
@@ -427,7 +458,6 @@ func (e *Evaluator) track(symbol string, st *symbolState, ind condition.Indicato
 	current := restored && st.hasTick && e.now().Sub(st.lastTick) < 2*interval
 	if e.warm && !strings.HasPrefix(symbol, event.EvalPrefix) && !current {
 		s.cur, s.curOK, s.prev, s.prevOK = 0, false, 0, false
-		s.startOwnCandles(st, e.now())
 		e.requestWarmup(symbol, st, ind.Interval)
 		s.warming = true
 	}
@@ -437,15 +467,6 @@ func (e *Evaluator) track(symbol string, st *symbolState, ind condition.Indicato
 	}
 	st.series[s.key] = s
 	st.order = append(st.order, s)
-}
-
-// startOwnCandles marks now as the point from which the series is fed by
-// the engine's own candles; everything before it is left to market history.
-func (s *series) startOwnCandles(st *symbolState, now time.Time) {
-	s.since = bucket(now, s.interval)
-	// A last tick from an older candle is already part of history, so its
-	// close must not be fed again when the next tick ends that candle.
-	s.skipClose = st.hasTick && bucket(st.lastTick, s.interval) < s.since
 }
 
 func (e *Evaluator) requestWarmup(symbol string, st *symbolState, interval string) {

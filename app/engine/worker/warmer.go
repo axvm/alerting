@@ -25,7 +25,10 @@ type warmer struct {
 	results    chan warmResult
 	slots      chan struct{}
 	retryAfter time.Duration
-	log        *slog.Logger
+	// catchUp is how long to wait before fetching history that did not
+	// reach the last closed candle again.
+	catchUp time.Duration
+	log     *slog.Logger
 }
 
 func newWarmer(history History, log *slog.Logger) *warmer {
@@ -34,13 +37,20 @@ func newWarmer(history History, log *slog.Logger) *warmer {
 		results:    make(chan warmResult, 256),
 		slots:      make(chan struct{}, 8),
 		retryAfter: 30 * time.Second,
+		catchUp:    20 * time.Second,
 		log:        log,
 	}
 }
 
-// request starts fetching in the background and returns at once.
-func (w *warmer) request(ctx context.Context, req engine.WarmRequest) {
+// request starts fetching in the background, after the given delay, and
+// returns at once.
+func (w *warmer) request(ctx context.Context, req engine.WarmRequest, delay time.Duration) {
 	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
 		for {
 			candles, err := w.fetch(ctx, req)
 			if err == nil {

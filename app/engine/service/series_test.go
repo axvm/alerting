@@ -192,13 +192,32 @@ func TestFinishOnlyReportsSymbolsWhoseIndicatorsChanged(t *testing.T) {
 	}
 }
 
-func warmEvaluator(now time.Time) *Evaluator {
-	return New(nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{Warm: true, Now: func() time.Time { return now }})
+// clock is a settable time for the evaluator.
+type clock struct{ now time.Time }
+
+func (c *clock) at(minute, second int) {
+	c.now = t0.Add(time.Duration(minute)*time.Minute + time.Duration(second)*time.Second)
+}
+
+func warmEvaluator(minute, second int) (*Evaluator, *clock) {
+	c := &clock{}
+	c.at(minute, second)
+	e := New(nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{Warm: true, Now: func() time.Time { return c.now }})
+	return e, c
+}
+
+// minutes builds history candles: closes[i] is the close of minute from+i.
+func minutes(from int, closes ...float64) []engine.Candle {
+	out := make([]engine.Candle, len(closes))
+	for i, c := range closes {
+		out[i] = engine.Candle{Start: t0.Add(time.Duration(from+i) * time.Minute), Close: c}
+	}
+	return out
 }
 
 func TestMarketSymbolWaitsForHistoryThenContinuesFromTicks(t *testing.T) {
 	// The rule arrives during minute 10.
-	e := warmEvaluator(t0.Add(10*time.Minute + 20*time.Second))
+	e, clk := warmEvaluator(10, 20)
 	run(e,
 		indicatorRule("r1", "BTC/USD", sma3, "gt", value8),
 		indicatorRule("r2", "BTC/USD", price, "lt", sma3),
@@ -217,15 +236,12 @@ func TestMarketSymbolWaitsForHistoryThenContinuesFromTicks(t *testing.T) {
 		t.Fatal("the indicator has a value before its history arrived")
 	}
 
-	// History, oldest first; the last row is minute 10, still open when it
-	// was fetched, and must give way to the engine's own close of 40.
-	history := []engine.Candle{
-		{Start: t0.Add(7 * time.Minute), Close: 10},
-		{Start: t0.Add(8 * time.Minute), Close: 20},
-		{Start: t0.Add(9 * time.Minute), Close: 30},
-		{Start: t0.Add(10 * time.Minute), Close: 999},
+	// History arrives during minute 11 and ends with minute 10 as the market
+	// saw it; the engine's own close of minute 10 must not be added on top.
+	clk.at(11, 10)
+	if e.ApplyWarmup(requests[0], minutes(7, 10, 20, 30, 40)) {
+		t.Fatal("history that reaches the last closed candle was asked for again")
 	}
-	e.ApplyWarmup(requests[0], history)
 	if got, ok := smaOf(e, "BTC/USD"); !ok || got != 30 {
 		t.Fatalf("after warm-up SMA = %v (ok %v), want (20+30+40)/3 = 30", got, ok)
 	}
@@ -240,38 +256,113 @@ func TestMarketSymbolWaitsForHistoryThenContinuesFromTicks(t *testing.T) {
 	}
 }
 
-func TestWarmupWithoutTicksUsesHistoryUpToNow(t *testing.T) {
-	now := t0.Add(10*time.Minute + 20*time.Second)
-	e := warmEvaluator(now)
-	// The symbol's last tick is from minute 2, long before the rule.
-	e.symbols["BTC/USD"] = &symbolState{hasTick: true, lastTick: t0.Add(2 * time.Minute), price: 5}
+func TestOwnCandlesFillWhatHistoryDoesNotReach(t *testing.T) {
+	e, clk := warmEvaluator(10, 20)
 	run(e, indicatorRule("r1", "BTC/USD", sma3, "gt", value8))
 	request := e.TakeWarmRequests()[0]
 
-	e.ApplyWarmup(request, []engine.Candle{
-		{Start: t0.Add(7 * time.Minute), Close: 10},
-		{Start: t0.Add(8 * time.Minute), Close: 20},
-		{Start: t0.Add(9 * time.Minute), Close: 30},
-		{Start: t0.Add(10 * time.Minute), Close: 999},
-	})
-	if got, _ := smaOf(e, "BTC/USD"); got != 20 {
-		t.Fatalf("SMA = %v, want (10+20+30)/3 = 20", got)
+	// The engine closes minutes 10 and 11 itself while history loads.
+	run(e, liveTicks(at("BTC/USD", 40, 10, 50)), liveTicks(at("BTC/USD", 41, 11, 5)), liveTicks(at("BTC/USD", 45, 12, 5)))
+
+	// History fetched in minute 12 reaches minute 11, but an open candle for
+	// minute 12 came with it and must be ignored.
+	clk.at(12, 10)
+	if e.ApplyWarmup(request, minutes(8, 20, 30, 39, 42, 999)) {
+		t.Fatal("asked again although history reaches minute 11")
+	}
+	// Minutes 9, 10, 11 from history: the engine's own 40 and 41 give way.
+	if got, _ := smaOf(e, "BTC/USD"); got != 37 {
+		t.Fatalf("SMA = %v, want (30+39+42)/3 = 37", got)
+	}
+	run(e, liveTicks(at("BTC/USD", 50, 13, 1)))
+	if got, _ := smaOf(e, "BTC/USD"); got != 42 {
+		t.Fatalf("SMA = %v, want (39+42+45)/3 = 42", got)
+	}
+}
+
+// The market publishes a closed candle late. History that stops short of the
+// candle that just closed would leave a hole next to the engine's own
+// candles, so it is fetched again.
+func TestLaggingHistoryIsFetchedAgain(t *testing.T) {
+	e, clk := warmEvaluator(11, 17)
+	// The symbol is already streaming for other rules: last tick in minute 11.
+	e.symbols["BTC/USD"] = &symbolState{hasTick: true, lastTick: t0.Add(11 * time.Minute), price: 70}
+	run(e, indicatorRule("r1", "BTC/USD", sma3, "gt", value8))
+	request := e.TakeWarmRequests()[0]
+
+	clk.at(11, 22)
+	if !e.ApplyWarmup(request, minutes(7, 10, 20, 30)) {
+		t.Fatal("history ending at minute 9 was accepted during minute 11: minute 10 would be lost")
+	}
+	if _, ok := smaOf(e, "BTC/USD"); ok {
+		t.Fatal("the indicator has a value from incomplete history")
 	}
 
-	// The stale price 5 belongs to a candle the history already covers: the
-	// next tick must not feed it in as a close.
-	run(e, liveTicks(at("BTC/USD", 60, 10, 40)))
-	if got, _ := smaOf(e, "BTC/USD"); got != 20 {
-		t.Fatalf("SMA = %v after the first tick, want it unchanged at 20", got)
+	run(e, liveTicks(at("BTC/USD", 71, 11, 40)))
+	clk.at(11, 45)
+	if e.ApplyWarmup(request, minutes(7, 10, 20, 30, 40)) {
+		t.Fatal("history now reaches minute 10 and must be accepted")
 	}
-	run(e, liveTicks(at("BTC/USD", 70, 11, 1)))
-	if got, _ := smaOf(e, "BTC/USD"); got != 110.0/3 {
+	if got, _ := smaOf(e, "BTC/USD"); got != 30 {
+		t.Fatalf("SMA = %v, want (20+30+40)/3 = 30", got)
+	}
+	run(e, liveTicks(at("BTC/USD", 80, 12, 0)))
+	if got, _ := smaOf(e, "BTC/USD"); got != 47 {
+		t.Fatalf("SMA = %v, want (30+40+71)/3 = 47: minute 11 closed at its last tick", got)
+	}
+}
+
+func TestClosedMarketIsAcceptedAfterAFewAttempts(t *testing.T) {
+	e, _ := warmEvaluator(600, 0)
+	run(e, indicatorRule("r1", "AAPL", sma3, "gt", value8))
+	request := e.TakeWarmRequests()[0]
+
+	// The last candles are hours old and no newer one will ever come.
+	history := minutes(7, 10, 20, 30)
+	for attempt := 1; attempt < maxWarmAttempts; attempt++ {
+		if !e.ApplyWarmup(request, history) {
+			t.Fatalf("attempt %d: accepted too early", attempt)
+		}
+	}
+	if e.ApplyWarmup(request, history) {
+		t.Fatal("still asking after the last attempt: the indicator would never get a value")
+	}
+	if got, ok := smaOf(e, "AAPL"); !ok || got != 20 {
+		t.Fatalf("SMA = %v (ok %v), want 20 from the history there is", got, ok)
+	}
+}
+
+func TestCandleCoveredByHistoryIsNotFedAgainAfterARestart(t *testing.T) {
+	e, clk := warmEvaluator(10, 20)
+	// The symbol's last tick is from minute 9; nothing has arrived since.
+	e.symbols["BTC/USD"] = &symbolState{hasTick: true, lastTick: t0.Add(9 * time.Minute), price: 30}
+	rule := indicatorRule("r1", "BTC/USD", sma3, "gt", value8)
+	fx := engine.NewEffects()
+	e.Handle(rule, 0, fx)
+	e.ApplyWarmup(e.TakeWarmRequests()[0], minutes(7, 10, 20, 30))
+	e.Finish(fx)
+
+	restarted := New(
+		[]engine.LoadedRule{{RuleID: "r1", UserID: "u1", Condition: rule.Rule.Condition, Active: map[string]bool{"BTC/USD": true}}},
+		map[string]engine.SymbolState{"BTC/USD": fx.Symbols["BTC/USD"]},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), Options{Warm: true, Now: func() time.Time { return clk.now }},
+	)
+	if len(restarted.TakeWarmRequests()) != 0 {
+		t.Fatal("fresh state was thrown away for a new warm-up")
+	}
+	// The tick that ends minute 9 must not feed its close a second time.
+	run(restarted, liveTicks(at("BTC/USD", 60, 10, 40)))
+	if got, _ := smaOf(restarted, "BTC/USD"); got != 20 {
+		t.Fatalf("SMA = %v, want it unchanged at 20", got)
+	}
+	run(restarted, liveTicks(at("BTC/USD", 70, 11, 1)))
+	if got, _ := smaOf(restarted, "BTC/USD"); got != 110.0/3 {
 		t.Fatalf("SMA = %v, want (20+30+60)/3", got)
 	}
 }
 
 func TestEvalSymbolNeverWaitsForHistory(t *testing.T) {
-	e := warmEvaluator(t0)
+	e, _ := warmEvaluator(0, 0)
 	run(e, indicatorRule("r1", "EVAL:A", sma3, "gt", value8))
 	if requests := e.TakeWarmRequests(); len(requests) != 0 {
 		t.Fatalf("history requested for an EVAL symbol: %+v", requests)
