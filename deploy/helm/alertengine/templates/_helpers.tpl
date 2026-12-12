@@ -37,7 +37,7 @@ capabilities: {drop: ["ALL"]}
      its main container starts, so no pod ever runs against a schema older
      than its code, on install and on upgrade alike. Migrations take a lock
      in Postgres: pods starting together apply them once. While Postgres or
-     Kafka is not up yet the init container fails and is started again. */}}
+     Kafka is not up yet, migrate waits for them. */}}
 {{- define "alertengine.podStart" -}}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:

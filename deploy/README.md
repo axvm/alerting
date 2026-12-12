@@ -21,7 +21,7 @@ What the chart guarantees:
   and on upgrade alike. Migrations take a lock in Postgres, so pods starting
   together apply each migration once. There is no migration Job to delete
   and no ordering between resources to arrange. While Postgres or Kafka is
-  still starting, the init container fails and is started again.
+  still starting, `migrate` waits for them (up to 3 minutes).
 - **The number of engines is one value.** `engine.shards` sets both the
   replicas of the engine StatefulSet and `ENGINE_SHARDS`. Pod `engine-<i>`
   owns the partitions whose number leaves `i` when divided by the count. To
