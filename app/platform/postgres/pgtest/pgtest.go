@@ -20,6 +20,16 @@ import (
 // TEST_DATABASE_URL; without it the test is skipped.
 func Open(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	pool := OpenEmpty(t)
+	if _, err := postgres.Migrate(context.Background(), pool); err != nil {
+		t.Fatalf("pgtest: migrate: %v", err)
+	}
+	return pool
+}
+
+// OpenEmpty is Open without the migrations: a database with nothing in it.
+func OpenEmpty(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	server := os.Getenv("TEST_DATABASE_URL")
 	if server == "" {
 		t.Skip("TEST_DATABASE_URL is not set: skipping a test that needs Postgres")
@@ -54,9 +64,5 @@ func Open(t *testing.T) *pgxpool.Pool {
 		_, _ = admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)")
 		_ = admin.Close(ctx)
 	})
-
-	if _, err := postgres.Migrate(ctx, pool); err != nil {
-		t.Fatalf("pgtest: migrate: %v", err)
-	}
 	return pool
 }

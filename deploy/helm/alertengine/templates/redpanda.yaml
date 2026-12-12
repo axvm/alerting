@@ -1,3 +1,5 @@
+{{- with .Values.deps.redpanda }}
+{{- if .enabled }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -30,7 +32,7 @@ spec:
         fsGroup: 101
       containers:
         - name: redpanda
-          image: docker.redpanda.com/redpandadata/redpanda:v24.3.1
+          image: {{ .image }}
           # Same flags as docker-compose.yml, minus the host listener.
           # Clients are told to come back through the Service name, so a new
           # pod IP after a restart does not matter to them.
@@ -53,8 +55,7 @@ spec:
             periodSeconds: 2
             timeoutSeconds: 2
           resources:
-            requests: {cpu: 200m, memory: 1Gi}
-            limits: {memory: 1536Mi}
+            {{- toYaml .resources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/redpanda/data
@@ -63,6 +64,11 @@ spec:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
+        {{- with .storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
         resources:
           requests:
-            storage: 5Gi
+            storage: {{ .storage }}
+{{- end }}
+{{- end }}

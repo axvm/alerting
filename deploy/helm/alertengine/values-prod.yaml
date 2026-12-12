@@ -1,0 +1,28 @@
+# Production. The image tag is the commit CI built: pass it on the command
+# line, `--set image.tag=<git sha>`, so that a deploy names what it deploys.
+image:
+  repository: ghcr.io/axvm/alerting
+  pullPolicy: IfNotPresent
+# Needed while the package on ghcr.io is private:
+# imagePullSecrets: [{name: ghcr}]
+
+api:
+  replicas: 3
+
+engine:
+  shards: 3
+
+ingress:
+  enabled: true
+  className: nginx
+  # host: alerts.example.com
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    # /eval/ticks takes bodies of up to 32 MiB.
+    nginx.ingress.kubernetes.io/proxy-body-size: 32m
+
+deps:
+  postgres:
+    storage: 20Gi
+  redpanda:
+    storage: 20Gi

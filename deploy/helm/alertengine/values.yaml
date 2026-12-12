@@ -1,0 +1,91 @@
+# Defaults. An environment overrides them with its own file:
+# values-kind.yaml for the local cluster, values-prod.yaml for production.
+
+image:
+  repository: ghcr.io/axvm/alerting
+  tag: latest
+  pullPolicy: IfNotPresent
+  # Any string that changes when the image content does. With a fixed tag
+  # (the local cluster) this is what makes pods restart on a new build.
+  revision: ""
+imagePullSecrets: []
+
+# Secret with TWELVEDATA_API_KEY and, optionally, EVAL_TOKEN. It is created
+# outside the chart so that no key ever sits in a values file.
+secretName: alertengine-secrets
+
+# Topic names and the partition count of the events feed. The count fixes
+# where every symbol lives: do not change it on a cluster with data.
+events:
+  topic: events
+  rulesTopic: rule-changes
+  partitions: 12
+
+logLevel: info
+
+# Where Postgres and Kafka are. Empty means the in-cluster ones from `deps`.
+# For a managed database put DATABASE_URL into the secret instead: values
+# from the secret win over these.
+databaseUrl: ""
+kafkaBrokers: ""
+
+api:
+  replicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}
+  service:
+    type: ClusterIP
+    port: 80
+    nodePort: null
+
+engine:
+  # How many engines share the events feed. This one number sets both the
+  # replicas of the StatefulSet and ENGINE_SHARDS, so they cannot disagree.
+  # To change it on a running cluster: `kubectl scale statefulset engine
+  # --replicas=0`, then upgrade with the new number.
+  shards: 3
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}
+
+wsIngest:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}
+
+daily:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}
+
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  tls:
+    enabled: true
+    # Secret holding the certificate; cert-manager fills it when the
+    # annotations name an issuer.
+    secretName: alertengine-tls
+
+# In-cluster Postgres and single-node Redpanda. Turn one off when the
+# environment has a managed service and set databaseUrl / kafkaBrokers.
+deps:
+  postgres:
+    enabled: true
+    image: postgres:17-alpine
+    storage: 5Gi
+    storageClass: ""
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 1Gi}
+  redpanda:
+    enabled: true
+    image: docker.redpanda.com/redpandadata/redpanda:v24.3.1
+    storage: 5Gi
+    storageClass: ""
+    resources:
+      requests: {cpu: 200m, memory: 1Gi}
+      limits: {memory: 1536Mi}

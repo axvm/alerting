@@ -1,0 +1,48 @@
+# Each engine owns a share of the events feed: of engine.shards engines, pod
+# engine-<i> takes the partitions whose number leaves i when divided by the
+# count. The shard number is the pod's ordinal, hence a StatefulSet. Offsets
+# live in Postgres and there is no consumer group, so a killed engine picks
+# up its own partitions at once.
+apiVersion: v1
+kind: Service
+metadata:
+  name: engine
+  labels:
+    {{- include "alertengine.labels" (dict "component" "engine") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "alertengine.labels" (dict "component" "engine") | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: engine
+  labels:
+    {{- include "alertengine.labels" (dict "component" "engine") | nindent 4 }}
+spec:
+  replicas: {{ .Values.engine.shards }}
+  serviceName: engine
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "alertengine.labels" (dict "component" "engine") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "alertengine.labels" (dict "component" "engine") | nindent 8 }}
+      annotations:
+        {{- include "alertengine.podAnnotations" . | nindent 8 }}
+    spec:
+      {{- include "alertengine.podStart" . | nindent 6 }}
+      containers:
+        - name: engine
+          image: {{ include "alertengine.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["engine"]
+          envFrom:
+            {{- include "alertengine.envFrom" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.engine.resources | nindent 12 }}
+          securityContext:
+            {{- include "alertengine.securityContext" . | nindent 12 }}

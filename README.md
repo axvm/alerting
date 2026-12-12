@@ -32,7 +32,7 @@ python3 evals/run_evals.py --url http://localhost:8080
 ```
 
 The API listens on `:8080`. Kubernetes manifests and the local kind setup are
-in [`deploy/k8s/`](deploy/k8s/).
+in [`deploy/`](deploy/).
 
 ```sh
 go test -race ./...

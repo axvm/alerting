@@ -1,0 +1,6 @@
+apiVersion: v2
+name: alertengine
+description: Alert engine on market data - API, engine shards, stream ingest and daily worker.
+type: application
+version: 0.1.0
+appVersion: "latest"

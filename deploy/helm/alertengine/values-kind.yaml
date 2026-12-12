@@ -1,0 +1,11 @@
+# Local kind cluster: the image is built on this machine and loaded into the
+# node, the API is reached through NodePort 30080 (host port 8088).
+image:
+  repository: alertengine
+  tag: kind
+  pullPolicy: Never
+
+api:
+  service:
+    type: NodePort
+    nodePort: 30080

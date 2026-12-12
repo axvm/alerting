@@ -1,0 +1,14 @@
+# Non-secret settings shared by every run mode.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertengine-config
+data:
+  DATABASE_URL: {{ .Values.databaseUrl | default "postgres://alertengine:alertengine@postgres:5432/alertengine?sslmode=disable" | quote }}
+  KAFKA_BROKERS: {{ .Values.kafkaBrokers | default "redpanda:9092" | quote }}
+  EVENTS_TOPIC: {{ .Values.events.topic | quote }}
+  RULES_TOPIC: {{ .Values.events.rulesTopic | quote }}
+  EVENTS_PARTITIONS: {{ .Values.events.partitions | quote }}
+  ENGINE_SHARDS: {{ .Values.engine.shards | quote }}
+  HTTP_ADDR: ":8080"
+  LOG_LEVEL: {{ .Values.logLevel | quote }}

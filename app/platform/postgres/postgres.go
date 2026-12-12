@@ -27,10 +27,30 @@ func Connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+// migrateLock is the advisory lock that serialises Migrate across processes.
+const migrateLock int64 = 0x616c657274 // "alert"
+
 // Migrate applies every embedded migration that has not been applied yet,
 // in file name order, each in its own transaction. It returns the versions
 // it applied.
+//
+// Several processes may call it at once, as every pod does when it starts:
+// a lock in Postgres lets one of them through at a time, and the rest find
+// nothing left to apply.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+	lock, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: migrate: %w", err)
+	}
+	defer lock.Release()
+	if _, err := lock.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLock); err != nil {
+		return nil, fmt.Errorf("postgres: take the migration lock: %w", err)
+	}
+	defer func() {
+		// The caller's context may be over; the lock must go regardless.
+		_, _ = lock.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrateLock)
+	}()
+
 	const createTable = `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version text PRIMARY KEY,
 		applied_at timestamptz NOT NULL DEFAULT now()

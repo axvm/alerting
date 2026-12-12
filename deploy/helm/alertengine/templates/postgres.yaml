@@ -1,3 +1,5 @@
+{{- with .Values.deps.postgres }}
+{{- if .enabled }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -30,7 +32,7 @@ spec:
         fsGroup: 70
       containers:
         - name: postgres
-          image: postgres:17-alpine
+          image: {{ .image }}
           env:
             # Same development credentials as docker-compose.yml.
             - {name: POSTGRES_USER, value: alertengine}
@@ -47,8 +49,7 @@ spec:
             periodSeconds: 2
             timeoutSeconds: 2
           resources:
-            requests: {cpu: 100m, memory: 256Mi}
-            limits: {memory: 1Gi}
+            {{- toYaml .resources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
@@ -57,6 +58,11 @@ spec:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
+        {{- with .storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
         resources:
           requests:
-            storage: 5Gi
+            storage: {{ .storage }}
+{{- end }}
+{{- end }}
