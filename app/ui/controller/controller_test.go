@@ -72,3 +72,22 @@ func TestOnlyTheRootIsServed(t *testing.T) {
 		t.Errorf("GET /index.html = %d, want 404", rec.Code)
 	}
 }
+
+// A news rule is {"news": {}} as the whole condition, which the condition
+// builder cannot show: the page must offer it as a template and name it,
+// instead of showing "?" under a stream badge.
+func TestPageOffersANewsRule(t *testing.T) {
+	body := get(t, "/").Body.String()
+
+	for name, want := range map[string]string{
+		"a News template sending the news condition": `{ label: 'News', name: 'Fresh news', cond: { news: {} } }`,
+		"a description of a news condition":          `if (isNews(c)) return 'fresh news';`,
+		"a news kind of rule":                        `if (isNews(c)) return 'news';`,
+		"a style for the news badge":                 `.badge.news {`,
+		"an explanation of the news badge":           `news: 'Fires once for every fresh news item about the symbol'`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %s: %q not found", name, want)
+		}
+	}
+}

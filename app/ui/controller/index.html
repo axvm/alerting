@@ -104,6 +104,7 @@ button.small { min-height: 24px; padding: 2px 8px; font-size: 12px; }
 .badge { display: inline-block; font-size: 10px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; border-radius: 3px; padding: 1px 6px; border: 1px solid; white-space: nowrap; }
 .badge.stream { color: var(--green); border-color: rgba(51,194,127,.45); background: rgba(51,194,127,.08); }
 .badge.daily { color: var(--amber); border-color: rgba(227,173,63,.45); background: rgba(227,173,63,.08); }
+.badge.news { color: var(--accent); border-color: rgba(78,161,255,.45); background: rgba(78,161,255,.08); }
 .badge.mixed { color: var(--red); border-color: rgba(242,95,92,.45); background: rgba(242,95,92,.08); }
 .hint { margin-top: 6px; font-size: 12px; color: var(--amber); }
 details.json { margin-top: 8px; }
@@ -345,6 +346,15 @@ const FIELD_HINTS = [
 ];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+// isNews tells a news rule: {"news": {}} as the whole condition.
+const isNews = (c) => isObj(c) && isObj(c.news);
+// KIND_TITLE explains each kind of rule that classify tells apart.
+const KIND_TITLE = {
+  stream: 'Checked on every tick of the live stream',
+  daily: 'Checked once a day when the daily candle closes',
+  news: 'Fires once for every fresh news item about the symbol',
+  mixed: '',
+};
 // describeOperand and describe turn condition JSON of any depth into words.
 function describeOperand(o) {
   if (!isObj(o)) return '?';
@@ -367,6 +377,7 @@ function describeOperand(o) {
 }
 function describe(c, nested) {
   if (!isObj(c)) return '?';
+  if (isNews(c)) return 'fresh news';
   for (const kind of ['all', 'any']) {
     if (Array.isArray(c[kind])) {
       if (c[kind].length === 0) return '?';
@@ -379,8 +390,10 @@ function describe(c, nested) {
   }
   return '?';
 }
-// classify says how the engine will run the condition: on the stream, or daily.
+// classify says how the engine will run the condition: on the stream, daily,
+// or on fresh news.
 function classify(c) {
+  if (isNews(c)) return 'news';
   const seen = { daily: false, intraday: false, field: false };
   (function walk(node) {
     if (!isObj(node)) return;
@@ -585,7 +598,9 @@ function renderBuilder() {
   keepFocus(box, () => {
     if (form.detached) {
       box.replaceChildren(el('div', { class: 'detached' },
-        el('span', { text: 'This condition is edited as JSON below — it is nested deeper or uses options the visual builder does not show.' }),
+        el('span', { text: isNews(form.raw)
+          ? 'A news rule has no condition to build: it fires once for every fresh news item about its symbols.'
+          : 'This condition is edited as JSON below — it is nested deeper or uses options the visual builder does not show.' }),
         el('button', { type: 'button', class: 'small', text: 'Back to the builder', onclick: () => touched(true) })));
       return;
     }
@@ -602,8 +617,7 @@ function syncPreview() {
   const badge = $('kind');
   badge.className = 'badge ' + kind;
   badge.textContent = kind === 'mixed' ? 'invalid mix' : kind;
-  badge.title = kind === 'stream' ? 'Checked on every tick of the live stream' :
-    kind === 'daily' ? 'Checked once a day when the daily candle closes' : '';
+  badge.title = KIND_TITLE[kind];
   const hint = $('hint');
   hint.hidden = kind !== 'mixed';
   hint.textContent = kind === 'mixed' ? 'Daily (1day or field) and intraday indicators cannot share a rule — the engine will reject it.' : '';
@@ -637,6 +651,17 @@ function onJSONInput() {
   }
   form.raw = parsed;
   try { form.root = fromJSON(parsed); form.detached = false; } catch (_) { form.detached = true; }
+  renderBuilder();
+  syncPreview();
+}
+
+// editAsJSON makes cond the form's condition as it stands, for a condition
+// the builder cannot show.
+function editAsJSON(cond) {
+  form.raw = cond;
+  form.detached = true;
+  form.jsonError = '';
+  $('json').value = JSON.stringify(cond, null, 2);
   renderBuilder();
   syncPreview();
 }
@@ -684,16 +709,24 @@ const TEMPLATES = [
       right: { indicator: { name: 'sma', interval: '1day', time_period: 200 } } } },
   { label: 'Earnings surprise', name: 'Earnings beat',
     cond: { left: { field: 'earnings.earnings.0.surprise_prc' }, op: 'gt', right: { value: 5 } } },
+  { label: 'News', name: 'Fresh news', cond: { news: {} } },
 ];
 let templateName = '';
 function applyTemplate(t) {
-  form.root = fromJSON(t.cond);
   const name = $('name');
   if (!name.value.trim() || name.value === templateName) { name.value = t.name; templateName = t.name; }
-  touched(true);
+  // The builder shows comparisons; a news rule has none, so it is put into
+  // the form the way a condition typed as JSON is.
+  const root = isNews(t.cond) ? null : fromJSON(t.cond);
+  if (root) {
+    form.root = root;
+    touched(true);
+  } else {
+    editAsJSON(t.cond);
+  }
   if (!form.symbols.length && !$('symtext').value.trim()) { $('symtext').focus(); return; }
-  const first = form.root.items[0];
-  const value = t.focus && first.type === 'row' ? focusFid('r' + first.id + ':' + t.focus) : null;
+  const first = root && root.items[0];
+  const value = first && t.focus && first.type === 'row' ? focusFid('r' + first.id + ':' + t.focus) : null;
   if (value) value.select(); else $('create').focus();
 }
 
@@ -921,6 +954,7 @@ function renderRules() {
     }
     for (const rule of state.rules.slice().reverse()) {
       const kind = classify(rule.condition);
+      const shown = kind === 'mixed' ? 'stream' : kind; // the engine never stores a mixed rule
       const stat = state.stats.get(rule.rule_id);
       const deleting = state.deleting.has(rule.rule_id);
       const armed = state.armed === rule.rule_id;
@@ -930,11 +964,11 @@ function renderRules() {
       const card = el('div', { class: 'rule' + (state.flashRule === rule.rule_id ? ' flash' : '') },
         el('div', { class: 'rule-top' },
           el('span', { class: 'rule-name' + (rule.name ? '' : ' auto'), text: ruleTitle(rule), title: rule.rule_id }),
-          el('span', { class: 'badge ' + (kind === 'daily' ? 'daily' : 'stream'), text: kind === 'daily' ? 'daily' : 'stream',
-            title: kind === 'daily' ? 'Checked once a day when the daily candle closes' : 'Checked on every tick of the live stream' }),
+          el('span', { class: 'badge ' + shown, text: shown, title: KIND_TITLE[shown] }),
           syms,
           el('span', { class: 'acts' },
-            el('button', { type: 'button', class: 'small', text: bt && bt.status === 'loading' ? 'Backtesting…' : 'Backtest 30d',
+            // A backtest replays daily candles, which a news rule does not read.
+            kind === 'news' ? null : el('button', { type: 'button', class: 'small', text: bt && bt.status === 'loading' ? 'Backtesting…' : 'Backtest 30d',
               disabled: (bt && bt.status === 'loading') || deleting, fid: rule.rule_id + ':bt',
               title: 'Replay the last 30 trading days on daily candles', onclick: () => runBacktest(rule) }),
             el('button', { type: 'button', class: 'small danger' + (armed ? ' armed' : ''), disabled: deleting, fid: rule.rule_id + ':del',
