@@ -16,7 +16,7 @@ task as given is in [`TASK.md`](TASK.md); the public checks are in
 | 6. Fundamentals | done | public evals `fundamentals` 3/3 |
 | 7. Instruments under load | done | one call per symbol and endpoint a day, shared credit meter, waits out `429` |
 | 8. News and earnings | done | earnings through `field`; `{"news": {}}` rules fire once per news item |
-| 9. UI | see below | served by the API at `/` |
+| 9. UI | done | served by the API at `/`: condition builder with templates, active rules with backtest, live alert feed |
 
 Not verified: level 7 at the scale of thousands of instruments against the
 live API (it is covered by unit tests and a small live run), and a real news
@@ -143,6 +143,9 @@ one budget of 610 credits a minute:
   makes no candle. A new stream indicator on a market symbol starts from 500
   candles of `/time_series`; `EVAL:` symbols have no warm-up.
 - **Equal timestamps** on one symbol are accepted, in arrival order.
+- **`field` paths** may start at the top of the endpoint's response
+  (`earnings.earnings.0.surprise_prc`) or inside the key named after the
+  endpoint (`statistics.valuations_metrics.trailing_pe`); both resolve.
 - **`field`** supports `statistics`, `earnings`, `income_statement`,
   `balance_sheet`, `cash_flow`, `dividends`, `splits`, `profile`. A rule with
   a `field` is a daily rule; with an intraday indicator it is rejected.
