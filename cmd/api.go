@@ -53,7 +53,7 @@ func newAPICommand() *cobra.Command {
 			publisher := event.NewPublisher(producer).MirrorRuleChanges(cfg.RulesTopic)
 
 			if cfg.EvalToken == "" {
-				log.Warn("EVAL_TOKEN is not set: POST /eval/ticks refuses every request")
+				log.Warn("EVAL_TOKEN is not set: POST /eval/ticks accepts requests without a token")
 			}
 
 			if cfg.TwelveDataAPIKey == "" {

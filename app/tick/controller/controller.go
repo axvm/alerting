@@ -22,14 +22,22 @@ type Controller struct {
 }
 
 // New returns a controller that accepts requests carrying token. With an
-// empty token every request is refused.
+// empty token the endpoint is open: nothing is checked.
 func New(svc *service.Service, token string) *Controller {
 	return &Controller{service: svc, token: token}
 }
 
 // Register adds the eval ticks route to router.
 func (c *Controller) Register(router gin.IRouter) {
-	router.POST("/eval/ticks", c.authorize, c.submit)
+	router.POST("/eval/ticks", c.handlers(c.submit)...)
+}
+
+// handlers puts the token check in front of handler when a token is set.
+func (c *Controller) handlers(handler gin.HandlerFunc) []gin.HandlerFunc {
+	if c.token == "" {
+		return []gin.HandlerFunc{handler}
+	}
+	return []gin.HandlerFunc{c.authorize, handler}
 }
 
 func (c *Controller) authorize(ctx *gin.Context) {
@@ -40,7 +48,7 @@ func (c *Controller) authorize(ctx *gin.Context) {
 		httpserver.Error(ctx, http.StatusUnauthorized, "missing Authorization header; send Authorization: Bearer <token>")
 	case !isBearer:
 		httpserver.Error(ctx, http.StatusUnauthorized, "Authorization must be: Bearer <token>")
-	case c.token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(c.token)) != 1:
+	case subtle.ConstantTimeCompare([]byte(token), []byte(c.token)) != 1:
 		httpserver.Error(ctx, http.StatusUnauthorized, "the bearer token is not valid for this endpoint")
 	}
 }

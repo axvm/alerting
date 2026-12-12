@@ -26,7 +26,7 @@ hand).
 ## Run it
 
 ```sh
-cp .env.example .env        # set TWELVEDATA_API_KEY and EVAL_TOKEN
+cp .env.example .env        # set TWELVEDATA_API_KEY; EVAL_TOKEN is optional
 docker compose up -d --build
 python3 evals/run_evals.py --url http://localhost:8080
 ```

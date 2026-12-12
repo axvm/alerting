@@ -53,7 +53,7 @@ paths:
   /eval/ticks:
     post:
       summary: Feed ticks for EVAL symbols through the same path as live ticks
-      description: All or nothing. Answers 200 only after every resulting alert is stored.
+      description: All or nothing. Answers 200 only after every resulting alert is stored. The bearer token is checked only when the server has EVAL_TOKEN set; without it the endpoint is open.
       security: [{bearer: []}]
       requestBody:
         required: true

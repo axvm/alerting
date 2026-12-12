@@ -13,7 +13,7 @@ x-app: &app
     EVENTS_TOPIC: events
     EVENTS_PARTITIONS: "12"
     # Local default; .env on the server overrides it with the organisers' token.
-    EVAL_TOKEN: ${EVAL_TOKEN:-dev-token}
+    EVAL_TOKEN: ${EVAL_TOKEN:-}
     TWELVEDATA_API_KEY: ${TWELVEDATA_API_KEY:-}
     # Empty means the real Twelve Data stream; set it to point at a stand-in.
     TWELVEDATA_WS_URL: ${TWELVEDATA_WS_URL:-}
