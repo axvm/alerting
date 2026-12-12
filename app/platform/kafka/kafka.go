@@ -5,11 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
+
+// MaxMessageBytes is the largest record the topic accepts. A request to
+// POST /eval/ticks travels as one record so that it is applied as a whole,
+// and such a request may carry many thousands of ticks.
+const MaxMessageBytes = 64 << 20
 
 // NewProducer returns a client that produces to topic. Records with the same
 // key always land in the same partition, which keeps one symbol's events in
@@ -21,6 +27,8 @@ func NewProducer(brokers []string, topic string) (*kgo.Client, error) {
 		kgo.RecordPartitioner(kgo.StickyKeyPartitioner(nil)),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 		kgo.ProducerLinger(0),
+		kgo.ProducerBatchMaxBytes(MaxMessageBytes),
+		kgo.BrokerMaxWriteBytes(2*MaxMessageBytes),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("kafka: new producer: %w", err)
@@ -45,6 +53,9 @@ func NewPartitionConsumer(brokers []string, topic string, partitions int32, next
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: assignment}),
+		kgo.FetchMaxBytes(2*MaxMessageBytes),
+		kgo.FetchMaxPartitionBytes(MaxMessageBytes),
+		kgo.BrokerMaxReadBytes(4*MaxMessageBytes),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("kafka: new consumer: %w", err)
@@ -52,7 +63,8 @@ func NewPartitionConsumer(brokers []string, topic string, partitions int32, next
 	return client, nil
 }
 
-// EnsureTopic creates topic with the given partition count if it is missing.
+// EnsureTopic creates topic with the given partition count if it is missing,
+// and makes it accept records of up to MaxMessageBytes either way.
 // An existing topic must already have that many partitions: the key to
 // partition mapping depends on the count.
 func EnsureTopic(ctx context.Context, brokers []string, topic string, partitions int32) (created bool, err error) {
@@ -63,7 +75,8 @@ func EnsureTopic(ctx context.Context, brokers []string, topic string, partitions
 	defer client.Close()
 	admin := kadm.NewClient(client)
 
-	_, err = admin.CreateTopic(ctx, partitions, 1, nil, topic)
+	maxBytes := strconv.Itoa(MaxMessageBytes)
+	_, err = admin.CreateTopic(ctx, partitions, 1, map[string]*string{"max.message.bytes": &maxBytes}, topic)
 	if err == nil {
 		return true, nil
 	}
@@ -77,6 +90,16 @@ func EnsureTopic(ctx context.Context, brokers []string, topic string, partitions
 	}
 	if got := int32(len(details[topic].Partitions)); got != partitions {
 		return false, fmt.Errorf("kafka: topic %s has %d partitions, want %d", topic, got, partitions)
+	}
+	alter := []kadm.AlterConfig{{Op: kadm.SetConfig, Name: "max.message.bytes", Value: &maxBytes}}
+	responses, err := admin.AlterTopicConfigs(ctx, alter, topic)
+	if err != nil {
+		return false, fmt.Errorf("kafka: configure topic %s: %w", topic, err)
+	}
+	for _, response := range responses {
+		if response.Err != nil {
+			return false, fmt.Errorf("kafka: configure topic %s: %w", topic, response.Err)
+		}
 	}
 	return false, nil
 }

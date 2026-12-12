@@ -13,7 +13,7 @@ import (
 	"alertengine/app/tick/service"
 )
 
-const maxBodyBytes = 64 << 20
+const maxBodyBytes = 32 << 20
 
 // Controller maps the eval ticks endpoint onto the tick service.
 type Controller struct {
