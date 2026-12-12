@@ -1,0 +1,158 @@
+package market
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// meter records how the client spends credits.
+type meter struct {
+	acquired   []Priority
+	exhausted  int
+	acquireErr error
+}
+
+func (m *meter) Acquire(_ context.Context, p Priority) error {
+	if m.acquireErr != nil {
+		return m.acquireErr
+	}
+	m.acquired = append(m.acquired, p)
+	return nil
+}
+
+func (m *meter) Exhausted(context.Context) error {
+	m.exhausted++
+	return nil
+}
+
+func serve(t *testing.T, handler http.HandlerFunc) (*Client, *meter) {
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	m := &meter{}
+	return NewClient(server.URL, "secret", m), m
+}
+
+func TestTimeSeriesParsesAndSortsOldestFirst(t *testing.T) {
+	client, m := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/time_series" || r.URL.Query().Get("symbol") != "EUR/USD" || r.URL.Query().Get("interval") != "1day" ||
+			r.URL.Query().Get("outputsize") != "3" || r.URL.Query().Get("timezone") != "UTC" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		if r.Header.Get("Authorization") != "apikey secret" || r.URL.Query().Get("apikey") != "" {
+			t.Errorf("the key must travel in the Authorization header only, got header %q and URL %s", r.Header.Get("Authorization"), r.URL)
+		}
+		_, _ = w.Write([]byte(`{"meta":{"symbol":"EUR/USD"},"status":"ok","values":[
+			{"datetime":"2026-12-11","open":"1.09","close":"1.0921"},
+			{"datetime":"2026-12-10","open":"1.08","close":"1.0903"},
+			{"datetime":"2026-12-09","open":"1.07","close":"1.0880"}]}`))
+	})
+
+	candles, err := client.TimeSeries(context.Background(), "EUR/USD", "1day", 3, Interactive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candles) != 3 || candles[0].Close != 1.0880 || candles[2].Close != 1.0921 {
+		t.Fatalf("candles = %+v", candles)
+	}
+	if want := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC); !candles[0].Start.Equal(want) {
+		t.Fatalf("first candle starts %v, want %v", candles[0].Start, want)
+	}
+	if len(m.acquired) != 1 || m.acquired[0] != Interactive {
+		t.Fatalf("one call must cost one credit at the caller's priority, got %v", m.acquired)
+	}
+}
+
+func TestTimeSeriesParsesIntradayTimes(t *testing.T) {
+	client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ok","values":[{"datetime":"2026-12-12 15:05:00","close":"50123.5"}]}`))
+	})
+	candles, err := client.TimeSeries(context.Background(), "BTC/USD", "5min", 1, Background)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 12, 15, 5, 0, 0, time.UTC); !candles[0].Start.Equal(want) {
+		t.Fatalf("start = %v, want %v", candles[0].Start, want)
+	}
+}
+
+func TestOutOfCreditsWaitsForTheMeterInsteadOfRetryingBlindly(t *testing.T) {
+	var calls atomic.Int32
+	client, m := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			// As the API does: an error body, here even with HTTP 200.
+			_, _ = w.Write([]byte(`{"code":429,"message":"You have run out of API credits for the current minute.","status":"error"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok","values":[{"datetime":"2026-12-11","close":"1"}]}`))
+	})
+
+	candles, err := client.TimeSeries(context.Background(), "AAPL", "1day", 1, Interactive)
+	if err != nil || len(candles) != 1 {
+		t.Fatalf("got %v, %v; want success on the second attempt", candles, err)
+	}
+	if m.exhausted != 1 {
+		t.Fatalf("the minute was marked spent %d times, want 1", m.exhausted)
+	}
+	if len(m.acquired) != 2 {
+		t.Fatalf("the retry must go back through the meter, which is where it waits: %d acquisitions", len(m.acquired))
+	}
+}
+
+func TestOutOfCreditsGivesUpAfterAFewMinutes(t *testing.T) {
+	var calls atomic.Int32
+	client, m := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err := client.TimeSeries(context.Background(), "AAPL", "1day", 1, Interactive)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusTooManyRequests {
+		t.Fatalf("err = %v, want the 429", err)
+	}
+	if calls.Load() != maxAttempts || m.exhausted != maxAttempts {
+		t.Fatalf("calls %d, exhausted %d, want %d each", calls.Load(), m.exhausted, maxAttempts)
+	}
+}
+
+func TestUnknownSymbolIsARequestError(t *testing.T) {
+	client, m := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"code":404,"message":"**symbol** not found: NOPE","status":"error"}`))
+	})
+	_, err := client.TimeSeries(context.Background(), "NOPE", "1day", 1, Interactive)
+	if !IsRequestError(err) {
+		t.Fatalf("err = %v, want a request error", err)
+	}
+	if m.exhausted != 0 || len(m.acquired) != 1 {
+		t.Fatalf("an unknown symbol must not be retried: %+v", m)
+	}
+}
+
+func TestServerFailureIsNotARequestError(t *testing.T) {
+	client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	_, err := client.TimeSeries(context.Background(), "AAPL", "1day", 1, Interactive)
+	if err == nil || IsRequestError(err) {
+		t.Fatalf("err = %v, want a failure that is not the caller's fault", err)
+	}
+}
+
+func TestNoCallWithoutAKeyOrACredit(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	t.Cleanup(server.Close)
+
+	if _, err := NewClient(server.URL, "", &meter{}).TimeSeries(context.Background(), "AAPL", "1day", 1, Interactive); !errors.Is(err, ErrNoAPIKey) {
+		t.Fatalf("without a key: %v", err)
+	}
+	refused := errors.New("no credit")
+	if _, err := NewClient(server.URL, "k", &meter{acquireErr: refused}).TimeSeries(context.Background(), "AAPL", "1day", 1, Interactive); !errors.Is(err, refused) {
+		t.Fatalf("without a credit: %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("the API was called %d times", calls.Load())
+	}
+}
