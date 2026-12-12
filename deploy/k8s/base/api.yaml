@@ -1,0 +1,88 @@
+# HTTP API. Stateless, so it may run several replicas and roll gradually.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: alertengine
+    app.kubernetes.io/component: api
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alertengine
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alertengine
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: alertengine
+      initContainers:
+        # Blocks until the migrate Job has completed. Runs once per pod, so
+        # a container restart after a crash does not wait again.
+        - name: wait-migrate
+          image: registry.k8s.io/kubectl:v1.33.1
+          args: ["wait", "--for=condition=complete", "job/migrate", "--timeout=600s"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: {drop: ["ALL"]}
+      containers:
+        - name: api
+          image: alertengine
+          args: ["api"]
+          envFrom:
+            - configMapRef:
+                name: alertengine-config
+            - secretRef:
+                name: alertengine-secrets
+          ports:
+            - name: http
+              containerPort: 8080
+          # /readyz pings Postgres and Kafka; /healthz only says the process serves.
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 1
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: {drop: ["ALL"]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: alertengine
+    app.kubernetes.io/component: api
+spec:
+  selector:
+    app.kubernetes.io/name: alertengine
+    app.kubernetes.io/component: api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

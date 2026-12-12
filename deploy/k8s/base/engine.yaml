@@ -1,0 +1,56 @@
+# Consumes the ticks topic by manual partition assignment and keeps offsets
+# in Postgres: there must never be two. replicas: 1 + Recreate guarantees the
+# old pod is gone before a new one starts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: engine
+  labels:
+    app.kubernetes.io/name: alertengine
+    app.kubernetes.io/component: engine
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alertengine
+      app.kubernetes.io/component: engine
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alertengine
+        app.kubernetes.io/component: engine
+    spec:
+      serviceAccountName: alertengine
+      initContainers:
+        # Blocks until the migrate Job has completed. Runs once per pod, so
+        # a container restart after a crash does not wait again.
+        - name: wait-migrate
+          image: registry.k8s.io/kubectl:v1.33.1
+          args: ["wait", "--for=condition=complete", "job/migrate", "--timeout=600s"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: {drop: ["ALL"]}
+      containers:
+        - name: engine
+          image: alertengine
+          args: ["engine"]
+          envFrom:
+            - configMapRef:
+                name: alertengine-config
+            - secretRef:
+                name: alertengine-secrets
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: {drop: ["ALL"]}

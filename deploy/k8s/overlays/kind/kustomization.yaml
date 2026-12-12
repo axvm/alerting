@@ -1,0 +1,23 @@
+# Local kind cluster: image loaded with `kind load`, in-cluster Postgres and
+# Redpanda on the default (local-path) storage class, api on NodePort 30080,
+# which kind-cluster.yaml maps to host port 8088.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../deps
+images:
+  - name: alertengine
+    newName: alertengine
+    newTag: kind
+patches:
+  - target:
+      kind: Service
+      name: api
+    patch: |-
+      - op: replace
+        path: /spec/type
+        value: NodePort
+      - op: add
+        path: /spec/ports/0/nodePort
+        value: 30080

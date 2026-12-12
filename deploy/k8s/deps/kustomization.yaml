@@ -1,0 +1,8 @@
+# In-cluster Postgres and single-node Redpanda. Include next to ../base in an
+# overlay; leave out when the cluster uses managed services.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alertengine
+resources:
+  - postgres.yaml
+  - redpanda.yaml

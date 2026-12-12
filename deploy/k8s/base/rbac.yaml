@@ -1,0 +1,27 @@
+# App pods wait for the migrate Job in an initContainer; that needs read
+# access to Jobs in this namespace and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alertengine
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: alertengine-wait-migrate
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: alertengine-wait-migrate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: alertengine-wait-migrate
+subjects:
+  - kind: ServiceAccount
+    name: alertengine

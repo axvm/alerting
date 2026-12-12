@@ -1,0 +1,21 @@
+# Local cluster for alertengine. Host port 8088 -> NodePort 30080 (the api Service).
+# 8080, 55432 and 19092 on the host belong to the Docker Compose stack.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: alertengine
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8088
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+# The kubelet restarts a crashed container at once the first time, then waits
+# 10 s, 20 s, 40 s ... up to 5 min between restarts. Cap that at 2 s so a
+# repeated kill -9 recovers in about 3 s every time. This is a node setting:
+# on a managed cluster it has to come from the node pool's kubelet config.
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    crashLoopBackOff:
+      maxContainerRestartPeriod: 2s
