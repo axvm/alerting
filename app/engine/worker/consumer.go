@@ -31,10 +31,16 @@ type Committer interface {
 	Commit(ctx context.Context, topic string, fx *engine.Effects, next map[int32]int64) error
 }
 
+// Fetcher waits for the next records of the events topic. *kgo.Client is
+// one.
+type Fetcher interface {
+	PollFetches(ctx context.Context) kgo.Fetches
+}
+
 // Consumer reads the events topic, evaluates each fetched batch and commits
 // its effects and offsets together.
 type Consumer struct {
-	client    *kgo.Client
+	client    Fetcher
 	evaluator Evaluator
 	committer Committer
 	warmer    *warmer
@@ -45,7 +51,7 @@ type Consumer struct {
 // NewConsumer returns a consumer reading from client. history loads the
 // candles new indicators start from; with a nil history the evaluator must
 // not raise warm requests.
-func NewConsumer(client *kgo.Client, evaluator Evaluator, committer Committer, history History, topic string, log *slog.Logger) *Consumer {
+func NewConsumer(client Fetcher, evaluator Evaluator, committer Committer, history History, topic string, log *slog.Logger) *Consumer {
 	c := &Consumer{client: client, evaluator: evaluator, committer: committer, topic: topic, log: log}
 	if history != nil {
 		c.warmer = newWarmer(history, log)
