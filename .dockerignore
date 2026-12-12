@@ -1,0 +1,5 @@
+.git
+.env
+evals
+*.md
+docker-compose.yml
