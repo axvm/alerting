@@ -48,11 +48,36 @@ type Publisher interface {
 	Publish(ctx context.Context, envelopes ...event.Envelope) error
 }
 
+// Symbols checks symbols that name an exchange, such as "BTC/USD:BINANCE".
+// Canonical returns the symbol the way the market spells it, which the
+// price stream insists on; ErrUnknownSymbol when the market has no such
+// symbol on that exchange; ErrSymbolsUnchecked when it has no means to
+// check, in which case the symbol is kept as given.
+type Symbols interface {
+	Canonical(ctx context.Context, symbol string) (string, error)
+}
+
+var (
+	// ErrUnknownSymbol means the market does not know the symbol.
+	ErrUnknownSymbol = errors.New("unknown symbol")
+	// ErrSymbolsUnchecked means symbols cannot be checked at all here.
+	ErrSymbolsUnchecked = errors.New("symbols are not checked")
+	// ErrSymbolCheckFailed means the check could not be made right now.
+	ErrSymbolCheckFailed = errors.New("the symbol could not be checked right now")
+)
+
 // Service creates, lists and deletes rules.
 type Service struct {
 	store     Store
 	publisher Publisher
+	symbols   Symbols
 	log       *slog.Logger
+}
+
+// CheckSymbols makes the service check symbols that name an exchange.
+func (s *Service) CheckSymbols(symbols Symbols) *Service {
+	s.symbols = symbols
+	return s
 }
 
 // New returns a rule service.
@@ -66,6 +91,9 @@ func New(store Store, publisher Publisher, log *slog.Logger) *Service {
 func (s *Service) Create(ctx context.Context, userID string, body []byte) (rule.Rule, error) {
 	rl, err := Parse(body)
 	if err != nil {
+		return rule.Rule{}, err
+	}
+	if rl.Symbols, err = s.canonical(ctx, rl.Symbols); err != nil {
 		return rule.Rule{}, err
 	}
 	rl.UserID = userID
@@ -98,6 +126,38 @@ func (s *Service) Create(ctx context.Context, userID string, body []byte) (rule.
 		return rule.Rule{}, err
 	}
 	return rl, nil
+}
+
+// canonical replaces every symbol that names an exchange with the market's
+// spelling of it. The price stream tells "BTC/USD:Binance" from
+// "BTC/USD:BINANCE" and knows only the first, so a rule stored with the
+// second would never get a tick. Symbols without an exchange, and EVAL:
+// symbols, are left alone.
+func (s *Service) canonical(ctx context.Context, symbols []string) ([]string, error) {
+	if s.symbols == nil {
+		return symbols, nil
+	}
+	out := make([]string, 0, len(symbols))
+	seen := make(map[string]bool, len(symbols))
+	for i, symbol := range symbols {
+		if strings.Contains(symbol, ":") && !strings.HasPrefix(symbol, event.EvalPrefix) {
+			spelled, err := s.symbols.Canonical(ctx, symbol)
+			switch {
+			case errors.Is(err, ErrUnknownSymbol):
+				return nil, invalid("symbols[%d]: the market has no %s; name the exchange as Twelve Data does, e.g. BTC/USD:Binance", i, symbol)
+			case errors.Is(err, ErrSymbolsUnchecked):
+			case err != nil:
+				return nil, fmt.Errorf("%w: %s: %w", ErrSymbolCheckFailed, symbol, err)
+			default:
+				symbol = spelled
+			}
+		}
+		if !seen[symbol] {
+			seen[symbol] = true
+			out = append(out, symbol)
+		}
+	}
+	return out, nil
 }
 
 // List returns the user's rules.

@@ -598,3 +598,25 @@ func TestHistoryThatLagsTheMarketIsFetchedAgain(t *testing.T) {
 		t.Fatalf("fetching the history again is not in the log:\n%s", l.logs)
 	}
 }
+
+// An engine that says nothing cannot be told from one that is stuck, so the
+// loop reports what it did, and reports even when it did nothing.
+func TestTheLoopReportsItsProgress(t *testing.T) {
+	l := newLoop(t, nil,
+		returning(fetched(record(t, 0, 5, ruleAdded("BTC/USD")), record(t, 0, 6, tick("BTC/USD")), record(t, 0, 7, tick("BTC/USD")))),
+		returning(kgo.Fetches{}),
+	)
+	l.consumer.reportEvery = 0 // report after every poll
+
+	if err := l.run(t); err != nil {
+		t.Fatal(err)
+	}
+	logs := l.logs.String()
+	if !strings.Contains(logs, `msg="engine progress"`) || !strings.Contains(logs, "records=3 ticks=2 rule_changes=1") {
+		t.Fatalf("no report of 3 records, 2 ticks and 1 rule change in:\n%s", logs)
+	}
+	// The poll that brought nothing is reported too, with zeros.
+	if !strings.Contains(logs, "records=0 ticks=0 rule_changes=0") {
+		t.Fatalf("the idle poll was not reported in:\n%s", logs)
+	}
+}

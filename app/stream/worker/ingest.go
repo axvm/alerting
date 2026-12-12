@@ -97,26 +97,28 @@ func (w *Ingest) session(ctx context.Context) error {
 	conn.SetReadLimit(readLimit)
 	w.log.Info("stream connected")
 
+	// A new connection starts with no subscriptions, so with new routes.
+	routes := newRoutes()
 	failed := make(chan error, 2)
-	go func() { failed <- w.read(ctx, conn) }()
-	go func() { failed <- w.maintain(ctx, conn) }()
+	go func() { failed <- w.read(ctx, conn, routes) }()
+	go func() { failed <- w.maintain(ctx, conn, routes) }()
 	return <-failed
 }
 
 // message is any server message; the fields used depend on Event.
 type message struct {
-	Event     string  `json:"event"`
-	Symbol    string  `json:"symbol"`
-	Price     float64 `json:"price"`
-	Timestamp int64   `json:"timestamp"`
-	Status    string  `json:"status"`
-	Fails     []struct {
-		Symbol string `json:"symbol"`
-	} `json:"fails"`
-	Message string `json:"message"`
+	Event     string       `json:"event"`
+	Symbol    string       `json:"symbol"`
+	Exchange  string       `json:"exchange"`
+	Price     float64      `json:"price"`
+	Timestamp int64        `json:"timestamp"`
+	Status    string       `json:"status"`
+	Success   []instrument `json:"success"`
+	Fails     []instrument `json:"fails"`
+	Message   string       `json:"message"`
 }
 
-func (w *Ingest) read(ctx context.Context, conn *websocket.Conn) error {
+func (w *Ingest) read(ctx context.Context, conn *websocket.Conn, routes *routes) error {
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
@@ -133,17 +135,21 @@ func (w *Ingest) read(ctx context.Context, conn *websocket.Conn) error {
 			if msg.Symbol == "" || msg.Timestamp <= 0 {
 				continue
 			}
-			tick := event.Tick{Symbol: msg.Symbol, Price: msg.Price, Timestamp: tickTime(unixTime(msg.Timestamp), w.now())}
-			w.sender.Send(ctx, event.Envelope{Type: event.TypeTicks, Ticks: []event.Tick{tick}}, func(err error) {
-				w.log.Error("tick not published", "symbol", tick.Symbol, "error", err)
-			})
+			at := tickTime(unixTime(msg.Timestamp), w.now())
+			// One price may answer several subscriptions: the symbol by
+			// itself and the symbol on that exchange.
+			for _, name := range routes.targets(msg.Symbol, msg.Exchange) {
+				tick := event.Tick{Symbol: name, Price: msg.Price, Timestamp: at}
+				w.sender.Send(ctx, event.Envelope{Type: event.TypeTicks, Ticks: []event.Tick{tick}}, func(err error) {
+					w.log.Error("tick not published", "symbol", tick.Symbol, "error", err)
+				})
+			}
 		case "subscribe-status":
+			if !routes.answered(msg.Success, msg.Fails) {
+				w.log.Warn("stream answered a subscription that was not asked for", "accepted", msg.Success, "refused", msg.Fails)
+			}
 			if len(msg.Fails) > 0 {
-				failedSymbols := make([]string, 0, len(msg.Fails))
-				for _, f := range msg.Fails {
-					failedSymbols = append(failedSymbols, f.Symbol)
-				}
-				w.log.Warn("stream refused symbols", "symbols", failedSymbols, "status", msg.Status)
+				w.log.Warn("stream refused symbols: rules on them will not fire", "symbols", msg.Fails, "status", msg.Status)
 			}
 		case "heartbeat":
 		default:
@@ -156,9 +162,9 @@ func (w *Ingest) read(ctx context.Context, conn *websocket.Conn) error {
 
 // maintain keeps the subscription equal to the wanted symbols and the
 // connection alive.
-func (w *Ingest) maintain(ctx context.Context, conn *websocket.Conn) error {
+func (w *Ingest) maintain(ctx context.Context, conn *websocket.Conn, routes *routes) error {
 	subscribed := make(map[string]bool)
-	if err := w.reconcile(ctx, conn, subscribed); err != nil {
+	if err := w.reconcile(ctx, conn, subscribed, routes); err != nil {
 		return err
 	}
 
@@ -171,7 +177,7 @@ func (w *Ingest) maintain(ctx context.Context, conn *websocket.Conn) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-reconcile.C:
-			if err := w.reconcile(ctx, conn, subscribed); err != nil {
+			if err := w.reconcile(ctx, conn, subscribed, routes); err != nil {
 				return err
 			}
 		case <-heartbeat.C:
@@ -190,7 +196,7 @@ func (w *Ingest) maintain(ctx context.Context, conn *websocket.Conn) error {
 	}
 }
 
-func (w *Ingest) reconcile(ctx context.Context, conn *websocket.Conn, subscribed map[string]bool) error {
+func (w *Ingest) reconcile(ctx context.Context, conn *websocket.Conn, subscribed map[string]bool, routes *routes) error {
 	wanted, err := w.symbols.StreamSymbols(ctx)
 	if err != nil {
 		// Keep what is subscribed and try again next time: a database
@@ -213,25 +219,41 @@ func (w *Ingest) reconcile(ctx context.Context, conn *websocket.Conn, subscribed
 		}
 	}
 
-	if len(add) > 0 {
-		sort.Strings(add)
-		if err := send(ctx, conn, action("subscribe", add)); err != nil {
+	// Plain names and names with an exchange go in separate requests: the
+	// answer to the plain ones is what tells their default exchanges.
+	sort.Strings(add)
+	var plain, named []string
+	for _, name := range add {
+		if isPlain(name) {
+			plain = append(plain, name)
+		} else {
+			named = append(named, name)
+		}
+	}
+	for _, names := range [][]string{plain, named} {
+		if len(names) == 0 {
+			continue
+		}
+		// Recorded before it is sent, so the answer cannot come first.
+		routes.subscribing(names)
+		if err := send(ctx, conn, action("subscribe", names)); err != nil {
 			return err
 		}
-		for _, symbol := range add {
-			subscribed[symbol] = true
+		for _, name := range names {
+			subscribed[name] = true
 		}
-		w.log.Info("subscribed", "count", len(add), "total", len(subscribed))
+		w.log.Info("subscribe requested", "symbols", names, "total", len(subscribed))
 	}
 	if len(remove) > 0 {
 		sort.Strings(remove)
 		if err := send(ctx, conn, action("unsubscribe", remove)); err != nil {
 			return err
 		}
+		routes.unsubscribed(remove)
 		for _, symbol := range remove {
 			delete(subscribed, symbol)
 		}
-		w.log.Info("unsubscribed", "count", len(remove), "total", len(subscribed))
+		w.log.Info("unsubscribed", "symbols", remove, "total", len(subscribed))
 	}
 	return nil
 }

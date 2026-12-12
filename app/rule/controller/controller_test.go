@@ -379,3 +379,51 @@ func TestDeleteAnswers500WithoutTheCauseWhenTheStoreFails(t *testing.T) {
 		t.Fatalf("error %q, want \"internal error\" and nothing about the cause", reason)
 	}
 }
+
+// symbolCheck answers every symbol check the same way.
+type symbolCheck struct {
+	spelled string
+	err     error
+}
+
+func (c symbolCheck) Canonical(context.Context, string) (string, error) { return c.spelled, c.err }
+
+func newAPIChecking(check symbolCheck) *api {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &api{store: &memoryStore{}, publisher: &recordingPublisher{}}
+	router := httpserver.NewRouter(log)
+	New(service.New(a.store, a.publisher, log).CheckSymbols(check)).Register(router)
+	a.router = router
+	return a
+}
+
+const ruleOnBinance = `{"name":"n","symbols":["BTC/USD:BINANCE"],"condition":{"left":{"price":{}},"op":"gt","right":{"value":1}}}`
+
+func TestASymbolWithAnExchangeIsListedAsTheMarketSpellsIt(t *testing.T) {
+	a := newAPIChecking(symbolCheck{spelled: "BTC/USD:Binance"})
+	if rec := a.do(http.MethodPost, "/users/u1/rules", ruleOnBinance); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	if body := a.do(http.MethodGet, "/users/u1/rules", "").Body.String(); !strings.Contains(body, `"symbols":["BTC/USD:Binance"]`) {
+		t.Fatalf("the rule is listed as %s, want the market's spelling of the symbol", body)
+	}
+}
+
+func TestASymbolTheMarketDoesNotHaveIs400(t *testing.T) {
+	a := newAPIChecking(symbolCheck{err: service.ErrUnknownSymbol})
+	rec := a.do(http.MethodPost, "/users/u1/rules", ruleOnBinance)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "BTC/USD:BINANCE") {
+		t.Fatalf("got %d %s, want 400 naming the symbol", rec.Code, rec.Body)
+	}
+}
+
+func TestASymbolThatCannotBeCheckedRightNowIs503(t *testing.T) {
+	a := newAPIChecking(symbolCheck{err: errors.New("dial tcp: i/o timeout")})
+	rec := a.do(http.MethodPost, "/users/u1/rules", ruleOnBinance)
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "dial tcp") {
+		t.Fatalf("got %d %s, want 503 without the cause", rec.Code, rec.Body)
+	}
+	if len(a.publisher.published) != 0 {
+		t.Fatal("a rule that was not created was announced to the engine")
+	}
+}

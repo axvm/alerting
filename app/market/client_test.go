@@ -229,3 +229,28 @@ func TestPressReleasesForASymbolWithoutNews(t *testing.T) {
 		t.Fatalf("news = %+v, err = %v", news, err)
 	}
 }
+
+func TestInstrumentReturnsTheAPIsSpellingOfSymbolAndExchange(t *testing.T) {
+	client, m := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/time_series" || r.URL.Query().Get("symbol") != "BTC/USD:COINBASE PRO" || r.URL.Query().Get("outputsize") != "1" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"meta":{"symbol":"BTC/USD","interval":"1day","exchange":"Coinbase Pro","type":"Digital Currency"},"values":[{"datetime":"2026-12-12","close":"48000"}],"status":"ok"}`))
+	})
+	got, err := client.Instrument(context.Background(), "BTC/USD:COINBASE PRO", Interactive)
+	if err != nil || got.Symbol != "BTC/USD" || got.Exchange != "Coinbase Pro" {
+		t.Fatalf("instrument = %+v, err %v", got, err)
+	}
+	if m.credits != 1 || m.acquired[0] != Interactive {
+		t.Fatalf("the lookup took %d credits at priority %v, want 1 interactive", m.credits, m.acquired)
+	}
+}
+
+func TestInstrumentTheAPIDoesNotKnowIsARequestError(t *testing.T) {
+	client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"code":404,"message":"**symbol** or **figi** parameter is missing or invalid.","status":"error"}`))
+	})
+	if _, err := client.Instrument(context.Background(), "BTC/USD:KRAKEN", Interactive); !IsRequestError(err) {
+		t.Fatalf("err = %v, want a request error", err)
+	}
+}

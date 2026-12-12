@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -65,7 +67,7 @@ func newAPICommand() *cobra.Command {
 
 			router := httpserver.NewRouter(log)
 			health.New(map[string]health.Pinger{"postgres": pool, "kafka": producer}).Register(router)
-			rulecontroller.New(ruleservice.New(rules, publisher, log)).Register(router)
+			rulecontroller.New(ruleservice.New(rules, publisher, log).CheckSymbols(marketSymbols{marketClient})).Register(router)
 			dailycontroller.New(dailyservice.New(rules, marketClient, dailyrepository.New(pool))).Register(router)
 			alertcontroller.New(alertrepository.New(pool)).Register(router)
 			tickcontroller.New(tickservice.New(publisher, tickrepository.New(pool), evalTicksWait), cfg.EvalToken).Register(router)
@@ -74,4 +76,25 @@ func newAPICommand() *cobra.Command {
 			return httpserver.Run(ctx, cfg.HTTPAddr, router, log)
 		},
 	}
+}
+
+// marketSymbols checks rule symbols against Twelve Data.
+type marketSymbols struct {
+	client *market.Client
+}
+
+// Canonical returns the symbol with its exchange as the market spells them.
+func (m marketSymbols) Canonical(ctx context.Context, symbol string) (string, error) {
+	found, err := m.client.Instrument(ctx, symbol, market.Interactive)
+	switch {
+	case errors.Is(err, market.ErrNoAPIKey):
+		return "", ruleservice.ErrSymbolsUnchecked
+	case market.IsRequestError(err):
+		return "", ruleservice.ErrUnknownSymbol
+	case err != nil:
+		return "", err
+	case found.Exchange == "":
+		return found.Symbol, nil
+	}
+	return found.Symbol + ":" + found.Exchange, nil
 }

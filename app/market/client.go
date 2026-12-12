@@ -100,6 +100,34 @@ func (c *Client) TimeSeries(ctx context.Context, symbol, interval string, size i
 	return candles, nil
 }
 
+// Instrument is what the API calls an instrument: its own spelling of the
+// symbol and of the exchange it trades on.
+type Instrument struct {
+	Symbol   string
+	Exchange string
+}
+
+// Instrument looks a symbol up. The symbol may name an exchange after a
+// colon, "BTC/USD:Coinbase Pro", in any case; the answer has both parts the
+// way the API spells them, which is what the price stream insists on. A
+// symbol or exchange the API does not know is a request error.
+func (c *Client) Instrument(ctx context.Context, symbol string, priority Priority) (Instrument, error) {
+	query := url.Values{"symbol": {symbol}, "interval": {"1day"}, "outputsize": {"1"}}
+	var body struct {
+		Meta struct {
+			Symbol   string `json:"symbol"`
+			Exchange string `json:"exchange"`
+		} `json:"meta"`
+	}
+	if err := c.get(ctx, "/time_series", query, timeSeriesCost, priority, &body); err != nil {
+		return Instrument{}, err
+	}
+	if body.Meta.Symbol == "" {
+		return Instrument{}, fmt.Errorf("twelve data: time_series %s: the answer names no symbol", symbol)
+	}
+	return Instrument{Symbol: body.Meta.Symbol, Exchange: body.Meta.Exchange}, nil
+}
+
 func parseTime(text string) (time.Time, error) {
 	for _, layout := range []string{"2006-01-02", "2006-01-02 15:04:05"} {
 		if t, err := time.ParseInLocation(layout, text, time.UTC); err == nil {

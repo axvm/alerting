@@ -46,13 +46,27 @@ type Consumer struct {
 	warmer    *warmer
 	topic     string
 	log       *slog.Logger
+
+	// reportEvery is how often the loop says what it has done.
+	reportEvery time.Duration
+	done        progress
+}
+
+// progress counts what the loop did since its last report.
+type progress struct {
+	since       time.Time
+	records     int
+	ticks       int
+	ruleChanges int
+	alerts      int
+	rearms      int
 }
 
 // NewConsumer returns a consumer reading from client. history loads the
 // candles new indicators start from; with a nil history the evaluator must
 // not raise warm requests.
 func NewConsumer(client Fetcher, evaluator Evaluator, committer Committer, history History, topic string, log *slog.Logger) *Consumer {
-	c := &Consumer{client: client, evaluator: evaluator, committer: committer, topic: topic, log: log}
+	c := &Consumer{client: client, evaluator: evaluator, committer: committer, topic: topic, log: log, reportEvery: time.Minute}
 	if history != nil {
 		c.warmer = newWarmer(history, log)
 	}
@@ -63,6 +77,7 @@ func NewConsumer(client Fetcher, evaluator Evaluator, committer Committer, histo
 // fails: the in-memory state is then ahead of the store, so the process must
 // restart and reload it.
 func (c *Consumer) Run(ctx context.Context) error {
+	c.done.since = time.Now()
 	for {
 		c.applyLoadedHistory(ctx)
 
@@ -87,6 +102,13 @@ func (c *Consumer) Run(ctx context.Context) error {
 				c.log.Warn("skipped an unreadable record", "partition", record.Partition, "offset", record.Offset, "error", err)
 				return
 			}
+			c.done.records++
+			c.done.ticks += len(msg.Ticks)
+			if msg.Rule != nil {
+				c.done.ruleChanges++
+				c.log.Debug("rule change", "type", msg.Type, "rule_id", msg.Rule.RuleID, "symbol", msg.Rule.Symbol,
+					"partition", record.Partition, "offset", record.Offset)
+			}
 			c.evaluator.Handle(msg, record.Offset, fx)
 		})
 		c.evaluator.Finish(fx)
@@ -103,10 +125,32 @@ func (c *Consumer) Run(ctx context.Context) error {
 			}
 			return fmt.Errorf("engine: %w", err)
 		}
+		for _, tr := range fx.Transitions {
+			if tr.Active {
+				c.done.alerts++
+				c.log.Debug("alert", "rule_id", tr.RuleID, "symbol", tr.Symbol, "triggered_at", tr.TriggeredAt)
+			} else {
+				c.done.rearms++
+			}
+		}
 		if len(fx.Transitions) > 0 || len(fx.Results) > 0 {
 			c.log.Debug("batch committed", "transitions", len(fx.Transitions), "eval_batches", len(fx.Results), "symbols", len(fx.Symbols))
 		}
+		c.report()
 	}
+}
+
+// report says, once in a while, what the loop has done since it last said
+// so. A line with zeros is still worth having: it tells an idle engine from
+// a stuck one.
+func (c *Consumer) report() {
+	if time.Since(c.done.since) < c.reportEvery {
+		return
+	}
+	c.log.Info("engine progress", "seconds", int(time.Since(c.done.since).Round(time.Second).Seconds()),
+		"records", c.done.records, "ticks", c.done.ticks, "rule_changes", c.done.ruleChanges,
+		"alerts", c.done.alerts, "rearms", c.done.rearms)
+	c.done = progress{since: time.Now()}
 }
 
 func (c *Consumer) applyLoadedHistory(ctx context.Context) {

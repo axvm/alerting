@@ -112,6 +112,10 @@ func startIngest(t *testing.T, stream *fakeStream, wanted *wantedSymbols) sentTi
 	ingest := NewIngest(stream.url(), "secret-key", wanted, ticks, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ingest.reconcileEvery = 20 * time.Millisecond
 	ingest.heartbeatEvery = 50 * time.Millisecond
+	// Ticks are stamped with the time they arrive, kept inside the minute
+	// the stream names. A fixed clock at the start of the minute the tests
+	// use keeps their timestamps the same whenever the tests run.
+	ingest.now = func() time.Time { return time.Unix(1797087600, 0) }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -164,6 +168,50 @@ func TestIngestSubscribesAndPublishesTicks(t *testing.T) {
 	}
 	if second.Symbol != "EUR/USD" || second.Price != 1.0852 {
 		t.Fatalf("second tick = %+v", second)
+	}
+}
+
+// A rule may name an exchange. The stream reports the symbol and the
+// exchange apart, and each price must reach the rules it is for: the plain
+// symbol means the default exchange only.
+func TestIngestRoutesPricesByExchange(t *testing.T) {
+	stream := newFakeStream(t)
+	wanted := &wantedSymbols{}
+	wanted.set("BTC/USD:Coinbase Pro", "BTC/USD")
+	ticks := startIngest(t, stream, wanted)
+	conn := stream.conn()
+
+	// Plain names and names with an exchange are asked for apart.
+	if msg := stream.next(); msg["action"] != "subscribe" || symbolsOf(msg) != "BTC/USD" {
+		t.Fatalf("first message = %v, want a subscribe for the plain symbol", msg)
+	}
+	if msg := stream.next(); msg["action"] != "subscribe" || symbolsOf(msg) != "BTC/USD:Coinbase Pro" {
+		t.Fatalf("second message = %v, want a subscribe for the symbol on its exchange, spelled as the rule has it", msg)
+	}
+
+	ctx := context.Background()
+	for _, raw := range []string{
+		`{"event":"subscribe-status","status":"ok","success":[{"symbol":"BTC/USD","exchange":"Binance"}],"fails":null}`,
+		`{"event":"subscribe-status","status":"ok","success":[{"symbol":"BTC/USD","exchange":"Coinbase Pro"}],"fails":null}`,
+		`{"event":"price","symbol":"BTC/USD","exchange":"Coinbase Pro","timestamp":1797087600,"price":48090}`,
+		`{"event":"price","symbol":"BTC/USD","exchange":"Binance","timestamp":1797087600,"price":48100}`,
+	} {
+		if err := conn.Write(ctx, websocket.MessageText, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first, second := <-ticks, <-ticks
+	if first.Symbol != "BTC/USD:Coinbase Pro" || first.Price != 48090 {
+		t.Fatalf("the Coinbase Pro price became %+v, want a tick for BTC/USD:Coinbase Pro", first)
+	}
+	if second.Symbol != "BTC/USD" || second.Price != 48100 {
+		t.Fatalf("the Binance price became %+v, want a tick for the plain BTC/USD", second)
+	}
+	select {
+	case extra := <-ticks:
+		t.Fatalf("a price reached a third subscription: %+v", extra)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

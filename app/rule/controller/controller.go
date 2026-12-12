@@ -49,6 +49,8 @@ func (c *Controller) create(ctx *gin.Context) {
 	switch {
 	case errors.As(err, &invalid):
 		httpserver.Error(ctx, http.StatusBadRequest, invalid.Reason)
+	case errors.Is(err, service.ErrSymbolCheckFailed):
+		httpserver.Error(ctx, http.StatusServiceUnavailable, "a symbol with an exchange could not be checked with the market right now, try again")
 	case err != nil:
 		httpserver.Internal(ctx, err)
 	default:
