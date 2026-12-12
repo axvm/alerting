@@ -208,3 +208,31 @@ func TestIngestResubscribesAfterADrop(t *testing.T) {
 		t.Fatalf("tick after reconnect = %+v", tick)
 	}
 }
+
+func TestTickTime(t *testing.T) {
+	minute := time.Date(2026, 12, 12, 11, 25, 0, 0, time.UTC)
+	cases := []struct {
+		name              string
+		stamped, received time.Time
+		want              time.Time
+	}{
+		{"minute stamp takes the receive time to the millisecond",
+			minute, minute.Add(47*time.Second + 123456789*time.Nanosecond), minute.Add(47*time.Second + 123*time.Millisecond)},
+		{"received just after the minute ended stays in its minute",
+			minute, minute.Add(time.Minute + 10*time.Millisecond), minute.Add(time.Minute - time.Millisecond)},
+		{"received before the stamp, as with a slow local clock, keeps the stamp",
+			minute, minute.Add(-200 * time.Millisecond), minute},
+		{"a stamp finer than a minute is the tick's own time",
+			minute.Add(7 * time.Second), minute.Add(9 * time.Second), minute.Add(7 * time.Second)},
+		{"a millisecond stamp is kept too",
+			minute.Add(7*time.Second + 250*time.Millisecond), minute.Add(9 * time.Second), minute.Add(7*time.Second + 250*time.Millisecond)},
+	}
+	for _, tc := range cases {
+		if got := tickTime(tc.stamped, tc.received); !got.Equal(tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+		if got := tickTime(tc.stamped, tc.received); !got.Truncate(time.Minute).Equal(tc.stamped.Truncate(time.Minute)) {
+			t.Errorf("%s: %v left the tick's minute", tc.name, got)
+		}
+	}
+}

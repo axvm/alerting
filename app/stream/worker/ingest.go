@@ -48,13 +48,14 @@ type Ingest struct {
 
 	reconcileEvery time.Duration
 	heartbeatEvery time.Duration
+	now            func() time.Time
 }
 
 // NewIngest returns an ingest worker for the stream at url.
 func NewIngest(url, apiKey string, symbols Symbols, sender Sender, log *slog.Logger) *Ingest {
 	return &Ingest{
 		url: url, apiKey: apiKey, symbols: symbols, sender: sender, log: log,
-		reconcileEvery: reconcileEvery, heartbeatEvery: heartbeatEvery,
+		reconcileEvery: reconcileEvery, heartbeatEvery: heartbeatEvery, now: time.Now,
 	}
 }
 
@@ -132,7 +133,7 @@ func (w *Ingest) read(ctx context.Context, conn *websocket.Conn) error {
 			if msg.Symbol == "" || msg.Timestamp <= 0 {
 				continue
 			}
-			tick := event.Tick{Symbol: msg.Symbol, Price: msg.Price, Timestamp: unixTime(msg.Timestamp)}
+			tick := event.Tick{Symbol: msg.Symbol, Price: msg.Price, Timestamp: tickTime(unixTime(msg.Timestamp), w.now())}
 			w.sender.Send(ctx, event.Envelope{Type: event.TypeTicks, Ticks: []event.Tick{tick}}, func(err error) {
 				w.log.Error("tick not published", "symbol", tick.Symbol, "error", err)
 			})
@@ -248,6 +249,27 @@ func send(ctx context.Context, conn *websocket.Conn, payload any) error {
 		return fmt.Errorf("write: %w", err)
 	}
 	return nil
+}
+
+// tickTime is the time a tick is recorded with. The stream stamps every
+// price with the start of its minute, so a tick's own timestamp cannot tell
+// two ticks of one minute apart. Such a tick takes the moment it was
+// received, to the millisecond, kept inside the minute the stream put it in:
+// its candle stays the one the market gives it. A timestamp that is already
+// finer than a minute is used as it is.
+func tickTime(stamped, received time.Time) time.Time {
+	if !stamped.Equal(stamped.Truncate(time.Minute)) {
+		return stamped
+	}
+	received = received.UTC().Truncate(time.Millisecond)
+	last := stamped.Add(time.Minute - time.Millisecond)
+	switch {
+	case received.Before(stamped):
+		return stamped
+	case received.After(last):
+		return last
+	}
+	return received
 }
 
 // unixTime reads a UNIX timestamp given in seconds or, if it is too large
