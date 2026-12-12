@@ -1,0 +1,139 @@
+openapi: 3.0.3
+info:
+  title: Alert engine
+  version: "1.0"
+  description: Rules on market data that fire alerts exactly once. See README.md.
+paths:
+  /healthz:
+    get: {summary: Liveness, responses: {"200": {description: The process is up}}}
+  /readyz:
+    get: {summary: Readiness, responses: {"200": {description: Postgres and Kafka are reachable}, "503": {description: A dependency is down}}}
+  /users/{user_id}/rules:
+    parameters: [{$ref: "#/components/parameters/user"}]
+    post:
+      summary: Create a rule
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/NewRule"}}}}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {type: object, required: [rule_id], properties: {rule_id: {type: string}}}}}}
+        "400": {$ref: "#/components/responses/Error"}
+    get:
+      summary: List the user's rules
+      responses:
+        "200": {description: Rules in creation order, content: {application/json: {schema: {type: object, properties: {rules: {type: array, items: {$ref: "#/components/schemas/Rule"}}}}}}}
+  /users/{user_id}/rules/{rule_id}:
+    parameters: [{$ref: "#/components/parameters/user"}, {$ref: "#/components/parameters/rule"}]
+    delete:
+      summary: Delete a rule
+      responses: {"204": {description: Deleted}, "404": {$ref: "#/components/responses/Error"}}
+  /users/{user_id}/rules/{rule_id}/backtest:
+    parameters:
+      - {$ref: "#/components/parameters/user"}
+      - {$ref: "#/components/parameters/rule"}
+      - {name: days, in: query, schema: {type: integer, minimum: 1, maximum: 400, default: 30}, description: Trading days to replay per symbol}
+    get:
+      summary: What the rule would have fired on closed daily candles
+      responses:
+        "200":
+          description: Firings ordered by symbol, then date
+          content: {application/json: {schema: {type: object, properties: {alerts: {type: array, items: {type: object, properties: {symbol: {type: string}, triggered_at: {type: string, format: date}, values: {type: object, additionalProperties: {type: number}}}}}}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /users/{user_id}/alerts:
+    parameters:
+      - {$ref: "#/components/parameters/user"}
+      - {name: since, in: query, schema: {type: string, format: date-time}, description: Only alerts detected after this moment}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 10000, default: 1000}}
+    get:
+      summary: The user's alerts, oldest first
+      responses:
+        "200": {description: Alerts, content: {application/json: {schema: {type: object, properties: {alerts: {type: array, items: {$ref: "#/components/schemas/Alert"}}}}}}}
+        "400": {$ref: "#/components/responses/Error"}
+  /eval/ticks:
+    post:
+      summary: Feed ticks for EVAL symbols through the same path as live ticks
+      description: All or nothing. Answers 200 only after every resulting alert is stored.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [ticks], properties: {ticks: {type: array, items: {$ref: "#/components/schemas/Tick"}}}}}}
+      responses:
+        "200": {description: Applied, content: {application/json: {schema: {type: object, properties: {accepted: {type: integer}}}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  parameters:
+    user: {name: user_id, in: path, required: true, schema: {type: string}}
+    rule: {name: rule_id, in: path, required: true, schema: {type: string}}
+  responses:
+    Error:
+      description: What is wrong and where
+      content: {application/json: {schema: {type: object, required: [error], properties: {error: {type: string, example: "condition.all[1].left.indicator.interval: unsupported interval \"2min\"; supported: 1min, 5min, 1h, 1day"}}}}}
+  schemas:
+    NewRule:
+      type: object
+      required: [name, symbols, condition]
+      properties:
+        name: {type: string}
+        symbols: {type: array, minItems: 1, items: {type: string, example: EUR/USD}}
+        condition: {$ref: "#/components/schemas/Condition"}
+    Rule:
+      allOf:
+        - {$ref: "#/components/schemas/NewRule"}
+        - {type: object, required: [rule_id], properties: {rule_id: {type: string}}}
+    Condition:
+      description: A group, a comparison, or (only as the whole condition) a news rule.
+      oneOf:
+        - {type: object, required: [all], additionalProperties: false, properties: {all: {type: array, minItems: 1, items: {$ref: "#/components/schemas/Condition"}}}}
+        - {type: object, required: [any], additionalProperties: false, properties: {any: {type: array, minItems: 1, items: {$ref: "#/components/schemas/Condition"}}}}
+        - type: object
+          required: [left, op, right]
+          additionalProperties: false
+          properties:
+            left: {$ref: "#/components/schemas/Operand"}
+            op: {type: string, enum: [gt, gte, lt, lte, crosses_above, crosses_below]}
+            right: {$ref: "#/components/schemas/Operand"}
+        - {type: object, required: [news], additionalProperties: false, properties: {news: {type: object, maxProperties: 0}}, description: Fires once per fresh news item about the symbol}
+    Operand:
+      oneOf:
+        - {type: object, required: [value], additionalProperties: false, properties: {value: {type: number}}}
+        - {type: object, required: [price], additionalProperties: false, properties: {price: {type: object, maxProperties: 0}}}
+        - type: object
+          required: [indicator]
+          additionalProperties: false
+          properties:
+            indicator:
+              type: object
+              required: [name, interval]
+              description: The indicator's own parameters sit alongside name and interval.
+              properties:
+                name: {type: string, enum: [sma, ema, rsi, roc, macd, bbands]}
+                interval: {type: string, enum: [1min, 5min, 1h, 1day]}
+                time_period: {type: integer, minimum: 1}
+                output: {type: string, description: "macd: macd | macd_signal | macd_hist; bbands: upper_band | middle_band | lower_band"}
+              additionalProperties: true
+        - type: object
+          required: [field]
+          additionalProperties: false
+          properties:
+            field: {type: string, example: earnings.earnings.0.surprise_prc, description: "A fundamentals endpoint and the path in its response; a number is an array index"}
+    Alert:
+      type: object
+      properties:
+        alert_id: {type: string}
+        rule_id: {type: string}
+        symbol: {type: string}
+        triggered_at: {type: string, format: date-time, description: Time of the tick or candle that fired the rule}
+        detected_at: {type: string, format: date-time, description: When the alert was stored}
+        values: {type: object, description: "Operand values at the firing, by operand key; for a news rule the item's id and title"}
+    Tick:
+      type: object
+      required: [symbol, price, timestamp]
+      properties:
+        symbol: {type: string, pattern: "^EVAL:", example: "EVAL:EURUSD"}
+        price: {type: number}
+        timestamp: {type: string, format: date-time}
