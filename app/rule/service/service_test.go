@@ -150,3 +150,19 @@ func TestDeleteIsScopedToTheUser(t *testing.T) {
 		t.Fatalf("last message = %+v %+v", last, last.Rule)
 	}
 }
+
+func TestDailyRuleIsStoredButNotAnnouncedToTheTickEngine(t *testing.T) {
+	publisher := &recordingPublisher{}
+	svc, _ := newService(publisher)
+	body := `{"name":"daily","symbols":["AAPL"],"condition":{"left":{"indicator":{"name":"rsi","interval":"1day","time_period":14}},"op":"lt","right":{"value":30}}}`
+	rl, err := svc.Create(context.Background(), "u1", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rl.Stream || len(publisher.published) != 0 {
+		t.Fatalf("stream = %v, published %d; a daily rule belongs to the daily worker alone", rl.Stream, len(publisher.published))
+	}
+	if rules, _ := svc.List(context.Background(), "u1"); len(rules) != 1 {
+		t.Fatalf("stored %d rules, want 1", len(rules))
+	}
+}

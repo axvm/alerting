@@ -152,6 +152,13 @@ func (s *Service) Candles(ctx context.Context, symbol string, priority market.Pr
 func (s *Service) refresh(ctx context.Context, symbol string, priority market.Priority, today time.Time) ([]market.Candle, error) {
 	fetched, err := s.source.TimeSeries(ctx, symbol, condition.DailyInterval, historySize, priority)
 	if err != nil {
+		if market.IsRequestError(err) {
+			// The market does not know the symbol. Remember that for the
+			// day, or every refresh would spend a credit asking again.
+			if saveErr := s.cache.Save(ctx, symbol, nil, s.now()); saveErr != nil {
+				return nil, saveErr
+			}
+		}
 		return nil, err
 	}
 	// Only closed candles count: today's is still forming.

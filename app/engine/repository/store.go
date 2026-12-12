@@ -24,11 +24,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// LoadRules returns every rule with its state on each symbol.
+// LoadRules returns every stream rule with its state on each symbol. Daily
+// rules belong to the daily worker.
 func (s *Store) LoadRules(ctx context.Context) ([]engine.LoadedRule, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.rule_id, r.user_id, r.condition, st.symbol, st.active
 		FROM rules r JOIN rule_state st USING (rule_id)
+		WHERE r.stream
 		ORDER BY r.rule_id`)
 	if err != nil {
 		return nil, fmt.Errorf("engine store: load rules: %w", err)

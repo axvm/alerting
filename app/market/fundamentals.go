@@ -51,3 +51,8 @@ func (c *Client) Fundamentals(ctx context.Context, endpoint, symbol string, prio
 	}
 	return body, nil
 }
+
+// FundamentalCost returns what one call to the endpoint costs in credits.
+func FundamentalCost(endpoint string) int {
+	return fundamentalCosts[endpoint]
+}

@@ -414,6 +414,9 @@ func (e *Evaluator) attach(rl event.Rule, active bool) {
 			e.log.Error("skipped a rule whose condition does not parse", "rule_id", rl.RuleID, "error", err)
 			return
 		}
+		if cond.Daily() {
+			return // evaluated on daily candles by the daily worker
+		}
 		entry = &ruleEntry{id: rl.RuleID, userID: rl.UserID, condition: cond}
 		e.rules[rl.RuleID] = entry
 	}

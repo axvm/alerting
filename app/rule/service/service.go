@@ -77,6 +77,12 @@ func (s *Service) Create(ctx context.Context, userID string, body []byte) (rule.
 		return rule.Rule{}, err
 	}
 
+	// A daily rule is not evaluated on ticks: the daily worker finds it in
+	// the store, so there is nothing to announce.
+	if !rl.Stream {
+		return rl, nil
+	}
+
 	added := make([]event.Envelope, 0, len(rl.Symbols))
 	for _, symbol := range rl.Symbols {
 		added = append(added, event.Envelope{Type: event.TypeRuleAdded, Rule: &event.Rule{

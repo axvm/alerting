@@ -53,8 +53,8 @@ func (r *Repository) Candles(ctx context.Context, symbol string) ([]market.Candl
 	return candles, nil
 }
 
-// Save replaces what the cache holds for the given days and records the
-// refresh time, in one transaction.
+// Save replaces what the cache holds for the given days, oldest first, and
+// records the refresh time, in one transaction.
 func (r *Repository) Save(ctx context.Context, symbol string, candles []market.Candle, fetchedAt time.Time) error {
 	days := make([]time.Time, len(candles))
 	closes := make([]float64, len(candles))
@@ -69,9 +69,14 @@ func (r *Repository) Save(ctx context.Context, symbol string, candles []market.C
 		if err != nil {
 			return err
 		}
+		var lastDay *time.Time
+		if len(days) > 0 {
+			lastDay = &days[len(days)-1]
+		}
 		_, err = tx.Exec(ctx, `
-			INSERT INTO daily_fetches (symbol, fetched_at) VALUES ($1, $2)
-			ON CONFLICT (symbol) DO UPDATE SET fetched_at = EXCLUDED.fetched_at`, symbol, fetchedAt)
+			INSERT INTO daily_fetches (symbol, fetched_at, last_day) VALUES ($1, $2, $3)
+			ON CONFLICT (symbol) DO UPDATE SET fetched_at = EXCLUDED.fetched_at,
+				last_day = COALESCE(EXCLUDED.last_day, daily_fetches.last_day)`, symbol, fetchedAt, lastDay)
 		return err
 	})
 	if err != nil {
@@ -102,6 +107,114 @@ func (r *Repository) SaveFundamentals(ctx context.Context, symbol, endpoint stri
 		symbol, endpoint, body, fetchedAt)
 	if err != nil {
 		return fmt.Errorf("fundamentals: save: %w", err)
+	}
+	return nil
+}
+
+// Rule is a daily rule as the worker needs it.
+type Rule struct {
+	ID        string
+	Symbols   []string
+	Condition []byte
+}
+
+// DailyRules returns every daily rule.
+func (r *Repository) DailyRules(ctx context.Context) ([]Rule, error) {
+	rows, err := r.pool.Query(ctx, `SELECT rule_id, symbols, condition FROM rules WHERE NOT stream`)
+	if err != nil {
+		return nil, fmt.Errorf("daily rules: %w", err)
+	}
+	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Rule, error) {
+		var rl Rule
+		err := row.Scan(&rl.ID, &rl.Symbols, &rl.Condition)
+		return rl, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("daily rules: %w", err)
+	}
+	return rules, nil
+}
+
+// StaleSymbols returns up to limit symbols of daily rules whose candles were
+// not refreshed since the given moment.
+func (r *Repository) StaleSymbols(ctx context.Context, since time.Time, limit int) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT s.symbol
+		FROM rules r CROSS JOIN LATERAL unnest(r.symbols) AS s(symbol)
+		LEFT JOIN daily_fetches f ON f.symbol = s.symbol
+		WHERE NOT r.stream AND (f.fetched_at IS NULL OR f.fetched_at < $1)
+		ORDER BY s.symbol LIMIT $2`, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("stale symbols: %w", err)
+	}
+	symbols, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("stale symbols: %w", err)
+	}
+	return symbols, nil
+}
+
+// FreshFundamentals returns the "endpoint symbol" pairs fetched since the
+// given moment.
+func (r *Repository) FreshFundamentals(ctx context.Context, since time.Time) (map[string]bool, error) {
+	rows, err := r.pool.Query(ctx, `SELECT endpoint || ' ' || symbol FROM fundamentals WHERE fetched_at >= $1`, since)
+	if err != nil {
+		return nil, fmt.Errorf("fresh fundamentals: %w", err)
+	}
+	pairs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("fresh fundamentals: %w", err)
+	}
+	fresh := make(map[string]bool, len(pairs))
+	for _, pair := range pairs {
+		fresh[pair] = true
+	}
+	return fresh, nil
+}
+
+// Pending is a daily rule on a symbol that has a closed candle the rule was
+// not evaluated on yet.
+type Pending struct {
+	RuleID    string
+	UserID    string
+	Condition []byte
+	Symbol    string
+	// Active is whether the condition held at the last evaluation; Seq is
+	// the day number of the candle it was made on, -1 if there was none.
+	Active bool
+	Seq    int64
+}
+
+// Pending returns the rule and symbol pairs waiting for an evaluation,
+// ordered by symbol.
+func (r *Repository) Pending(ctx context.Context) ([]Pending, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT r.rule_id, r.user_id, r.condition, st.symbol, st.active, st.seq
+		FROM rules r
+		JOIN rule_state st USING (rule_id)
+		JOIN daily_fetches f ON f.symbol = st.symbol
+		WHERE NOT r.stream AND f.last_day IS NOT NULL AND st.seq < f.last_day - DATE '1970-01-01'
+		ORDER BY st.symbol`)
+	if err != nil {
+		return nil, fmt.Errorf("pending daily rules: %w", err)
+	}
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Pending, error) {
+		var p Pending
+		err := row.Scan(&p.RuleID, &p.UserID, &p.Condition, &p.Symbol, &p.Active, &p.Seq)
+		return p, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pending daily rules: %w", err)
+	}
+	return pending, nil
+}
+
+// Advance records that a rule was evaluated on a symbol up to the candle
+// with the given day number, whether or not its state changed.
+func (r *Repository) Advance(ctx context.Context, ruleID, symbol string, seq int64) error {
+	_, err := r.pool.Exec(ctx, `UPDATE rule_state SET seq = $3 WHERE rule_id = $1 AND symbol = $2 AND seq < $3`, ruleID, symbol, seq)
+	if err != nil {
+		return fmt.Errorf("advance daily rule: %w", err)
 	}
 	return nil
 }
