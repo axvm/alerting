@@ -24,9 +24,9 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// LoadRules returns every stream rule with its state on each symbol. Daily
-// rules belong to the daily worker.
-func (s *Store) LoadRules(ctx context.Context) ([]engine.LoadedRule, error) {
+// LoadRules returns every stream rule with its state on each symbol this
+// engine owns. Daily rules belong to the daily worker.
+func (s *Store) LoadRules(ctx context.Context, owns func(symbol string) bool) ([]engine.LoadedRule, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.rule_id, r.user_id, r.condition, st.symbol, st.active
 		FROM rules r JOIN rule_state st USING (rule_id)
@@ -45,6 +45,9 @@ func (s *Store) LoadRules(ctx context.Context) ([]engine.LoadedRule, error) {
 		if err := rows.Scan(&ruleID, &userID, &condition, &symbol, &active); err != nil {
 			return nil, fmt.Errorf("engine store: load rules: %w", err)
 		}
+		if !owns(symbol) {
+			continue
+		}
 		if n := len(rules); n == 0 || rules[n-1].RuleID != ruleID {
 			rules = append(rules, engine.LoadedRule{RuleID: ruleID, UserID: userID, Condition: condition, Active: make(map[string]bool)})
 		}
@@ -56,8 +59,8 @@ func (s *Store) LoadRules(ctx context.Context) ([]engine.LoadedRule, error) {
 	return rules, nil
 }
 
-// LoadSymbols returns the stored state of every symbol.
-func (s *Store) LoadSymbols(ctx context.Context) (map[string]engine.SymbolState, error) {
+// LoadSymbols returns the stored state of every symbol this engine owns.
+func (s *Store) LoadSymbols(ctx context.Context, owns func(symbol string) bool) (map[string]engine.SymbolState, error) {
 	rows, err := s.pool.Query(ctx, `SELECT symbol, last_ts, price, series FROM symbol_state`)
 	if err != nil {
 		return nil, fmt.Errorf("engine store: load symbols: %w", err)
@@ -71,6 +74,9 @@ func (s *Store) LoadSymbols(ctx context.Context) (map[string]engine.SymbolState,
 		var series []byte
 		if err := rows.Scan(&symbol, &state.LastTick, &state.Price, &series); err != nil {
 			return nil, fmt.Errorf("engine store: load symbols: %w", err)
+		}
+		if !owns(symbol) {
+			continue
 		}
 		state.Series = series
 		symbols[symbol] = state

@@ -9,6 +9,7 @@ import (
 	"alertengine/app/engine/repository"
 	"alertengine/app/engine/service"
 	"alertengine/app/engine/worker"
+	"alertengine/app/event"
 	"alertengine/app/market"
 	"alertengine/app/platform/kafka"
 	"alertengine/app/platform/postgres"
@@ -29,20 +30,32 @@ func newEngineCommand() *cobra.Command {
 				return err
 			}
 
+			if err := cfg.CheckShard(); err != nil {
+				return err
+			}
+
 			pool, err := postgres.Connect(ctx, cfg.DatabaseURL)
 			if err != nil {
 				return err
 			}
 			defer pool.Close()
 
+			// Of several engines each owns a share of the partitions, and
+			// with them the symbols whose records land there.
+			shard := kafka.Shard{Index: cfg.EngineShard, Count: cfg.EngineShards}
+			partitions := shard.Partitions(cfg.TicksPartitions)
+			owns := func(symbol string) bool {
+				return shard.Owns(kafka.PartitionOf(event.PartitionKey(symbol), cfg.TicksPartitions))
+			}
+
 			// State and offsets were committed together, so reading both
 			// here gives the state exactly as of those offsets.
 			store := repository.NewStore(pool)
-			rules, err := store.LoadRules(ctx)
+			rules, err := store.LoadRules(ctx, owns)
 			if err != nil {
 				return err
 			}
-			symbols, err := store.LoadSymbols(ctx)
+			symbols, err := store.LoadSymbols(ctx, owns)
 			if err != nil {
 				return err
 			}
@@ -51,7 +64,7 @@ func newEngineCommand() *cobra.Command {
 				return err
 			}
 
-			consumer, err := kafka.NewPartitionConsumer(cfg.KafkaBrokers, cfg.TicksTopic, cfg.TicksPartitions, next)
+			consumer, err := kafka.NewPartitionConsumer(cfg.KafkaBrokers, cfg.TicksTopic, partitions, next)
 			if err != nil {
 				return err
 			}
@@ -78,8 +91,8 @@ func newEngineCommand() *cobra.Command {
 				log.Warn("TWELVEDATA_API_KEY is not set: stream indicators start without market history")
 			}
 
-			log.Info("engine consuming", "topic", cfg.TicksTopic, "partitions", cfg.TicksPartitions,
-				"resumed_partitions", len(next), "rules", len(rules), "symbols", len(symbols))
+			log.Info("engine consuming", "topic", cfg.TicksTopic, "shard", shard.Index, "shards", shard.Count,
+				"partitions", partitions, "rules", len(rules), "symbols", len(symbols))
 			evaluator := service.New(rules, symbols, log, service.Options{Warm: history != nil})
 			return worker.NewConsumer(consumer, evaluator, store, history, cfg.TicksTopic, log).Run(ctx)
 		},

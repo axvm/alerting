@@ -12,5 +12,8 @@ data:
   KAFKA_BROKERS: redpanda:9092
   TICKS_TOPIC: ticks
   TICKS_PARTITIONS: "12"
+  # How many engines share the topic. Must equal the replicas of the engine
+  # StatefulSet.
+  ENGINE_SHARDS: "3"
   HTTP_ADDR: ":8080"
   LOG_LEVEL: info

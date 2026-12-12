@@ -101,7 +101,7 @@ say "applying manifests"
 k apply -k "${HERE}/overlays/kind"
 if [[ "${redeploy}" == 1 ]]; then
   # Same tag, new content: pods have to be replaced to pick it up.
-  k -n "${NS}" rollout restart deployment/api deployment/engine deployment/ws-ingest deployment/daily >/dev/null
+  k -n "${NS}" rollout restart deployment/api statefulset/engine deployment/ws-ingest deployment/daily >/dev/null
 fi
 
 say "waiting for postgres and redpanda"
@@ -109,8 +109,8 @@ k -n "${NS}" rollout status statefulset/postgres statefulset/redpanda --timeout=
 say "waiting for the migration"
 k -n "${NS}" wait --for=condition=complete job/migrate --timeout=300s
 say "waiting for the app"
-for d in api engine ws-ingest daily; do
-  k -n "${NS}" rollout status "deployment/${d}" --timeout=300s
+for d in deployment/api statefulset/engine deployment/ws-ingest deployment/daily; do
+  k -n "${NS}" rollout status "${d}" --timeout=300s
 done
 
 k -n "${NS}" get pods -o wide

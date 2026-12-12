@@ -23,6 +23,10 @@ type Config struct {
 	TwelveDataAPIKey string
 	TwelveDataWSURL  string
 	TwelveDataAPIURL string
+	// EngineShards is how many engines share the ticks topic, and
+	// EngineShard is which of them this process is, counted from zero.
+	EngineShards int32
+	EngineShard  int32
 	// CreditsPerMinute is the plan's limit on REST calls; CreditsReserve of
 	// them are kept for calls a user is waiting on.
 	CreditsPerMinute int
@@ -71,8 +75,42 @@ func load(getenv func(string) string) (Config, error) {
 	}
 	cfg.TicksPartitions = int32(partitions)
 
+	shards, err := strconv.ParseInt(get("ENGINE_SHARDS", "1"), 10, 32)
+	if err != nil || shards < 1 || shards > partitions {
+		return Config{}, fmt.Errorf("ENGINE_SHARDS: want an integer from 1 to TICKS_PARTITIONS (%d), got %q", partitions, getenv("ENGINE_SHARDS"))
+	}
+	// In a StatefulSet the pod name ends in the pod's ordinal, engine-2,
+	// which serves as the shard number unless one is given.
+	shard, err := strconv.ParseInt(get("ENGINE_SHARD", ordinal(getenv("HOSTNAME"))), 10, 32)
+	if err != nil {
+		return Config{}, fmt.Errorf("ENGINE_SHARD: want an integer, got %q", getenv("ENGINE_SHARD"))
+	}
+	cfg.EngineShards, cfg.EngineShard = int32(shards), int32(shard)
+
 	if err := cfg.LogLevel.UnmarshalText([]byte(get("LOG_LEVEL", "info"))); err != nil {
 		return Config{}, fmt.Errorf("LOG_LEVEL: %w", err)
 	}
 	return cfg, nil
+}
+
+// CheckShard reports whether this process can run as an engine: its shard
+// number must be one of the shards. Only the engine calls it, as other
+// processes have host names that mean nothing here.
+func (c Config) CheckShard() error {
+	if c.EngineShard < 0 || c.EngineShard >= c.EngineShards {
+		return fmt.Errorf("engine shard %d is not one of the %d shards (ENGINE_SHARD, or the ordinal in HOSTNAME, must be 0 to %d)",
+			c.EngineShard, c.EngineShards, c.EngineShards-1)
+	}
+	return nil
+}
+
+// ordinal returns the number a StatefulSet pod name ends in, or "0" when the
+// name has none.
+func ordinal(hostname string) string {
+	if i := strings.LastIndexByte(hostname, '-'); i >= 0 {
+		if _, err := strconv.ParseUint(hostname[i+1:], 10, 31); err == nil {
+			return hostname[i+1:]
+		}
+	}
+	return "0"
 }

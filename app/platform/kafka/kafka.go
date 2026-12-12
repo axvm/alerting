@@ -17,6 +17,39 @@ import (
 // and such a request may carry many thousands of ticks.
 const MaxMessageBytes = 64 << 20
 
+// partitioner maps a record key to a partition. The producer and PartitionOf
+// share it, so both always agree on where a symbol lives.
+var partitioner = kgo.StickyKeyPartitioner(nil)
+
+// PartitionOf returns the partition of a topic with the given partition
+// count that records with this key land in.
+func PartitionOf(key string, partitions int32) int32 {
+	return int32(partitioner.ForTopic("").Partition(&kgo.Record{Key: []byte(key)}, int(partitions)))
+}
+
+// Shard is one engine's share of a topic: of Count engines, the one with
+// this Index owns every partition whose number leaves Index when divided by
+// Count. Each partition has exactly one owner.
+type Shard struct {
+	Index, Count int32
+}
+
+// Owns reports whether the partition belongs to this shard.
+func (s Shard) Owns(partition int32) bool {
+	return partition%s.Count == s.Index
+}
+
+// Partitions returns the shard's partitions of a topic with total of them.
+func (s Shard) Partitions(total int32) []int32 {
+	var owned []int32
+	for p := int32(0); p < total; p++ {
+		if s.Owns(p) {
+			owned = append(owned, p)
+		}
+	}
+	return owned
+}
+
 // NewProducer returns a client that produces to topic. Records with the same
 // key always land in the same partition, which keeps one symbol's events in
 // order.
@@ -24,7 +57,7 @@ func NewProducer(brokers []string, topic string) (*kgo.Client, error) {
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.DefaultProduceTopic(topic),
-		kgo.RecordPartitioner(kgo.StickyKeyPartitioner(nil)),
+		kgo.RecordPartitioner(partitioner),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 		kgo.ProducerLinger(0),
 		kgo.ProducerBatchMaxBytes(MaxMessageBytes),
@@ -36,14 +69,14 @@ func NewProducer(brokers []string, topic string) (*kgo.Client, error) {
 	return client, nil
 }
 
-// NewPartitionConsumer returns a client that reads every partition of topic
-// by direct assignment, without a consumer group: a restarted process resumes
-// at once instead of waiting for the group to expire its previous session.
-// next maps a partition to the offset to resume from; partitions missing from
-// it start at the beginning.
-func NewPartitionConsumer(brokers []string, topic string, partitions int32, next map[int32]int64) (*kgo.Client, error) {
-	assignment := make(map[int32]kgo.Offset, partitions)
-	for p := int32(0); p < partitions; p++ {
+// NewPartitionConsumer returns a client that reads the given partitions of
+// topic by direct assignment, without a consumer group: a restarted process
+// resumes at once instead of waiting for the group to expire its previous
+// session. next maps a partition to the offset to resume from; partitions
+// missing from it start at the beginning.
+func NewPartitionConsumer(brokers []string, topic string, partitions []int32, next map[int32]int64) (*kgo.Client, error) {
+	assignment := make(map[int32]kgo.Offset, len(partitions))
+	for _, p := range partitions {
 		if offset, ok := next[p]; ok {
 			assignment[p] = kgo.NewOffset().At(offset)
 		} else {

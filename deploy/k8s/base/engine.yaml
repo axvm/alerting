@@ -1,17 +1,35 @@
-# Consumes the ticks topic by manual partition assignment and keeps offsets
-# in Postgres: there must never be two. replicas: 1 + Recreate guarantees the
-# old pod is gone before a new one starts.
-apiVersion: apps/v1
-kind: Deployment
+# Each engine owns a share of the ticks topic's partitions: of ENGINE_SHARDS
+# engines, pod engine-<i> takes the partitions whose number leaves i when
+# divided by ENGINE_SHARDS. The shard number comes from the pod's ordinal,
+# so this is a StatefulSet, and replicas must equal ENGINE_SHARDS in the
+# ConfigMap. To change the number of engines, scale to 0 first, then change
+# both: engines started with different counts would split partitions
+# differently. (Even then no alert can repeat: the write that fires a rule
+# is conditional in Postgres.)
+apiVersion: v1
+kind: Service
 metadata:
   name: engine
   labels:
     app.kubernetes.io/name: alertengine
     app.kubernetes.io/component: engine
 spec:
-  replicas: 1
-  strategy:
-    type: Recreate
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: alertengine
+    app.kubernetes.io/component: engine
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: engine
+  labels:
+    app.kubernetes.io/name: alertengine
+    app.kubernetes.io/component: engine
+spec:
+  replicas: 3
+  serviceName: engine
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
       app.kubernetes.io/name: alertengine
