@@ -145,11 +145,12 @@ func (w *Ingest) read(ctx context.Context, conn *websocket.Conn, routes *routes)
 				})
 			}
 		case "subscribe-status":
-			if !routes.answered(msg.Success, msg.Fails) {
+			failed, ok := routes.answered(msg.Success, msg.Fails)
+			if !ok {
 				w.log.Warn("stream answered a subscription that was not asked for", "accepted", msg.Success, "refused", msg.Fails)
 			}
-			if len(msg.Fails) > 0 {
-				w.log.Warn("stream refused symbols: rules on them will not fire", "symbols", msg.Fails, "status", msg.Status)
+			if len(failed) > 0 {
+				w.log.Warn("stream refused symbols: rules on them will not fire", "symbols", failed, "status", msg.Status)
 			}
 		case "heartbeat":
 		default:

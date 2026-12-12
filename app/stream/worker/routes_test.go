@@ -102,18 +102,61 @@ func TestAnAnswerThatDoesNotFitItsRequestTeachesNothing(t *testing.T) {
 	r.subscribing([]string{"BTC/USD"})
 	r.subscribing([]string{"BTC/USD:Coinbase Pro"})
 
-	if r.answered([]instrument{{"ETH/USD", "Binance"}}, nil) {
+	if _, ok := r.answered([]instrument{{"ETH/USD", "Binance"}}, nil); ok {
 		t.Fatal("an answer about a symbol that was not asked for was accepted")
 	}
 	// The answer still owed is not trusted either.
-	if r.answered([]instrument{{"BTC/USD", "Coinbase Pro"}}, nil) {
+	if _, ok := r.answered([]instrument{{"BTC/USD", "Coinbase Pro"}}, nil); ok {
 		t.Fatal("an answer was matched to a request after the two went out of step")
 	}
 	if got := names(r, "BTC/USD", "Binance"); !slices.Equal(got, []string{"BTC/USD"}) {
 		t.Fatalf("the plain name lost its prices: %v", got)
 	}
-	if r.answered(nil, nil) {
+	if _, ok := r.answered(nil, nil); ok {
 		t.Fatal("an answer with no request owed was accepted")
+	}
+}
+
+// The stream refuses an instrument it already sends. That is how it answers
+// BTC/USD:Binance when BTC/USD, the same thing, is followed, and the other
+// way round. Neither is a failure, and the second case still has to teach
+// the plain name its exchange, or the named one would take all its prices.
+func TestARefusalOfWhatIsAlreadySentIsNotAFailure(t *testing.T) {
+	r := newRoutes()
+	r.subscribing([]string{"BTC/USD"})
+	r.answered([]instrument{{"BTC/USD", "Binance"}}, nil)
+	r.subscribing([]string{"BTC/USD:Binance", "BTC/USD:Kraken"})
+	failed, ok := r.answered(nil, []instrument{{"BTC/USD", "Binance"}, {"BTC/USD", "Kraken"}})
+	if !ok || len(failed) != 1 || failed[0].Exchange != "Kraken" {
+		t.Fatalf("failed = %v, ok %v; want Kraken alone: Binance is already being sent", failed, ok)
+	}
+	if got := names(r, "BTC/USD", "Binance"); !slices.Equal(got, []string{"BTC/USD", "BTC/USD:Binance"}) {
+		t.Fatalf("a Binance price went to %v, want both names", got)
+	}
+
+	// The other order: the exchange was named first, the plain name later.
+	r = newRoutes()
+	r.subscribing([]string{"BTC/USD:Binance", "BTC/USD:Coinbase Pro"})
+	r.answered([]instrument{{"BTC/USD", "Binance"}, {"BTC/USD", "Coinbase Pro"}}, nil)
+	r.subscribing([]string{"BTC/USD"})
+	failed, ok = r.answered(nil, []instrument{{"BTC/USD", "Binance"}})
+	if !ok || len(failed) != 0 {
+		t.Fatalf("failed = %v, ok %v; want no failure", failed, ok)
+	}
+	if got := names(r, "BTC/USD", "Binance"); !slices.Equal(got, []string{"BTC/USD", "BTC/USD:Binance"}) {
+		t.Fatalf("a Binance price went to %v, want both names", got)
+	}
+	if got := names(r, "BTC/USD", "Coinbase Pro"); !slices.Equal(got, []string{"BTC/USD:Coinbase Pro"}) {
+		t.Fatalf("a Coinbase Pro price went to %v", got)
+	}
+}
+
+func TestARefusalOfAnUnknownSymbolIsAFailure(t *testing.T) {
+	r := newRoutes()
+	r.subscribing([]string{"BTC/USDT", "EUR/USD"})
+	failed, ok := r.answered([]instrument{{"EUR/USD", ""}}, []instrument{{"BTC/USDT", ""}})
+	if !ok || len(failed) != 1 || failed[0].Symbol != "BTC/USDT" {
+		t.Fatalf("failed = %v, ok %v; want BTC/USDT", failed, ok)
 	}
 }
 

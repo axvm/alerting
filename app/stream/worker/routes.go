@@ -101,14 +101,18 @@ type instrument struct {
 
 // answered takes the stream's answer to the oldest unanswered subscribe
 // request. From the answer to a request for plain names it learns their
-// default exchanges. It returns false when the answer does not fit the
-// request, which means answers and requests are out of step: nothing is
-// learned from it or from the answers still owed.
-func (r *routes) answered(accepted, refused []instrument) bool {
+// default exchanges. ok is false when the answer does not fit the request,
+// which means answers and requests are out of step: nothing is learned from
+// it or from the answers still owed.
+//
+// The stream also "refuses" an instrument it is already sending, as when
+// BTC/USD is followed and BTC/USD:Binance, the same thing, is asked for.
+// Those are not failures; failed lists the refusals that are.
+func (r *routes) answered(accepted, refused []instrument) (failed []instrument, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.pending) == 0 {
-		return false
+		return refused, false
 	}
 	req := r.pending[0]
 	r.pending = r.pending[1:]
@@ -116,18 +120,51 @@ func (r *routes) answered(accepted, refused []instrument) bool {
 		for _, in := range list {
 			if !req.symbols[in.Symbol] {
 				r.pending = nil
-				return false
+				return refused, false
 			}
+		}
+	}
+	duplicates := make([]instrument, 0, len(refused))
+	for _, in := range refused {
+		if r.alreadySent(in, req.plain) {
+			duplicates = append(duplicates, in)
+		} else {
+			failed = append(failed, in)
 		}
 	}
 	if req.plain {
-		for _, in := range accepted {
-			if in.Exchange != "" {
-				r.defaults[in.Symbol] = in.Exchange
+		// A refusal of something already being sent names the default
+		// exchange just as an acceptance does.
+		for _, list := range [][]instrument{accepted, duplicates} {
+			for _, in := range list {
+				if in.Exchange != "" {
+					r.defaults[in.Symbol] = in.Exchange
+				}
 			}
 		}
 	}
-	return true
+	return failed, true
+}
+
+// alreadySent reports whether a subscription other than the request being
+// answered already brings the instrument's prices. For a request for plain
+// names that is a name with the instrument's exchange; for a request for
+// names with exchanges it is the plain name, when the exchange is its
+// default. The caller holds the lock.
+func (r *routes) alreadySent(in instrument, plainRequest bool) bool {
+	if in.Exchange == "" {
+		return false
+	}
+	if !plainRequest {
+		deflt, known := r.defaults[in.Symbol]
+		return r.plain[in.Symbol] && known && strings.EqualFold(deflt, in.Exchange)
+	}
+	for _, name := range r.named[in.Symbol] {
+		if _, exchange := splitName(name); strings.EqualFold(exchange, in.Exchange) {
+			return true
+		}
+	}
+	return false
 }
 
 // targets returns the names a price for the symbol on the exchange belongs
