@@ -26,3 +26,6 @@ deps:
     storage: 20Gi
   redpanda:
     storage: 20Gi
+
+# Debug while the stand is being watched: every rule change and alert is logged.
+logLevel: debug
