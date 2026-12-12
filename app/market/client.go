@@ -15,6 +15,9 @@ import (
 	"time"
 )
 
+// timeSeriesCost is what one /time_series call costs in credits.
+const timeSeriesCost = 1
+
 // maxAttempts bounds how many minutes a call waits out before giving up.
 const maxAttempts = 3
 
@@ -38,7 +41,7 @@ func IsRequestError(err error) bool {
 
 // Meter accounts for API credits.
 type Meter interface {
-	Acquire(ctx context.Context, priority Priority) error
+	Acquire(ctx context.Context, priority Priority, credits int) error
 	Exhausted(ctx context.Context) error
 }
 
@@ -77,7 +80,7 @@ func (c *Client) TimeSeries(ctx context.Context, symbol, interval string, size i
 			Close    string `json:"close"`
 		} `json:"values"`
 	}
-	if err := c.get(ctx, "/time_series", query, priority, &body); err != nil {
+	if err := c.get(ctx, "/time_series", query, timeSeriesCost, priority, &body); err != nil {
 		return nil, err
 	}
 
@@ -109,12 +112,12 @@ func parseTime(text string) (time.Time, error) {
 // get performs one metered call and decodes its JSON into out. When the API
 // answers that the minute's credits are used up, it marks the minute spent
 // and tries again in the next one.
-func (c *Client) get(ctx context.Context, path string, query url.Values, priority Priority, out any) error {
+func (c *Client) get(ctx context.Context, path string, query url.Values, credits int, priority Priority, out any) error {
 	if c.apiKey == "" {
 		return ErrNoAPIKey
 	}
 	for attempt := 1; ; attempt++ {
-		if err := c.meter.Acquire(ctx, priority); err != nil {
+		if err := c.meter.Acquire(ctx, priority, credits); err != nil {
 			return err
 		}
 		err := c.once(ctx, path, query, out)

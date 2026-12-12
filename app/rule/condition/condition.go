@@ -54,7 +54,7 @@ func Parse(raw json.RawMessage) (*Condition, error) {
 
 	c := &Condition{root: root}
 	seen := make(map[string]bool)
-	daily, intraday := false, false
+	daily, intraday, fields := false, false, false
 	root.visit(func(o Operand) {
 		if _, constant := o.(Constant); constant {
 			return
@@ -63,22 +63,30 @@ func Parse(raw json.RawMessage) (*Condition, error) {
 			seen[o.Key()] = true
 			c.operands = append(c.operands, o)
 		}
-		if indicator, ok := o.(Indicator); ok {
-			if indicator.Interval == DailyInterval {
+		switch operand := o.(type) {
+		case Indicator:
+			if operand.Interval == DailyInterval {
 				daily = true
 			} else {
 				intraday = true
 			}
+		case Field:
+			fields = true
 		}
 	})
 	if daily && intraday {
 		return nil, invalid("condition", "mixes %s indicators with intraday ones; a rule must use one or the other", DailyInterval)
 	}
+	if fields && intraday {
+		return nil, invalid("condition", "mixes a field with intraday indicators; fundamentals belong to daily rules, so use interval %s", DailyInterval)
+	}
+	// Fundamentals change at most daily, so a rule reading one is daily.
+	daily = daily || fields
 	c.daily = daily
 	return c, nil
 }
 
-// Daily reports whether the condition reads daily candles. Such a rule is
+// Daily reports whether the condition reads daily candles or fundamentals. Such a rule is
 // evaluated when a daily candle closes; every other rule is evaluated on
 // each tick of the stream.
 func (c *Condition) Daily() bool {

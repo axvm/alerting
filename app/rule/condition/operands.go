@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"alertengine/app/indicator"
+	"alertengine/app/market"
 )
 
 // PriceKey is the snapshot key of the price operand.
@@ -34,6 +36,7 @@ var operandParsers = map[string]func(raw json.RawMessage, path string) (Operand,
 	"value":     parseConstant,
 	"price":     parsePrice,
 	"indicator": parseIndicator,
+	"field":     parseField,
 }
 
 func parseOperand(raw json.RawMessage, path string) (Operand, error) {
@@ -151,6 +154,76 @@ func parseIndicator(raw json.RawMessage, path string) (Operand, error) {
 		return nil, invalid(path, "%v", err)
 	}
 	return ind, nil
+}
+
+// Field is {"field": "statistics.valuations_metrics.trailing_pe"}: a value
+// from a fundamentals endpoint, named by the endpoint and the path in its
+// response. A number in the path is an array index.
+type Field struct {
+	Endpoint string
+	Path     []string
+	key      string
+}
+
+// Key is the field as written in the rule.
+func (f Field) Key() string { return f.key }
+
+// Value reads the field from s.
+func (f Field) Value(s Snapshot) (float64, bool) { return s.Lookup(f.key) }
+
+// Resolve follows the path through the endpoint's decoded response. It
+// reports false when the path does not lead to a number.
+func (f Field) Resolve(response any) (float64, bool) {
+	at := response
+	for _, step := range f.Path {
+		switch node := at.(type) {
+		case map[string]any:
+			next, ok := node[step]
+			if !ok {
+				return 0, false
+			}
+			at = next
+		case []any:
+			index, err := strconv.Atoi(step)
+			if err != nil || index < 0 || index >= len(node) {
+				return 0, false
+			}
+			at = node[index]
+		default:
+			return 0, false
+		}
+	}
+	switch value := at.(type) {
+	case float64:
+		return value, true
+	case json.Number:
+		number, err := value.Float64()
+		return number, err == nil
+	case string:
+		// Some endpoints send numbers as text.
+		number, err := strconv.ParseFloat(value, 64)
+		return number, err == nil
+	}
+	return 0, false
+}
+
+func parseField(raw json.RawMessage, path string) (Operand, error) {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil || text == "" {
+		return nil, invalid(path, "must be a string: an endpoint and a path in its response, such as statistics.valuations_metrics.trailing_pe")
+	}
+	parts := strings.Split(text, ".")
+	endpoints := strings.Join(market.FundamentalEndpoints(), ", ")
+	if !market.IsFundamental(parts[0]) {
+		return nil, invalid(path, "unknown endpoint %q; supported: %s", parts[0], endpoints)
+	}
+	if len(parts) < 2 {
+		return nil, invalid(path, "needs a path inside the %s response, such as %s.<key>", parts[0], parts[0])
+	}
+	if slices.Contains(parts, "") {
+		return nil, invalid(path, "has an empty path segment in %q", text)
+	}
+	return Field{Endpoint: parts[0], Path: parts[1:], key: text}, nil
 }
 
 func requiredString(fields map[string]json.RawMessage, name, path string, into *string) error {

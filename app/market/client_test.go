@@ -13,14 +13,16 @@ import (
 // meter records how the client spends credits.
 type meter struct {
 	acquired   []Priority
+	credits    int
 	exhausted  int
 	acquireErr error
 }
 
-func (m *meter) Acquire(_ context.Context, p Priority) error {
+func (m *meter) Acquire(_ context.Context, p Priority, credits int) error {
 	if m.acquireErr != nil {
 		return m.acquireErr
 	}
+	m.credits += credits
 	m.acquired = append(m.acquired, p)
 	return nil
 }
@@ -154,5 +156,35 @@ func TestNoCallWithoutAKeyOrACredit(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("the API was called %d times", calls.Load())
+	}
+}
+
+func TestFundamentalsCostTheirEndpointsCredits(t *testing.T) {
+	client, m := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/earnings" || r.URL.Query().Get("symbol") != "AAPL" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"meta":{"symbol":"AAPL"},"earnings":[{"eps_actual":2.1}],"status":"ok"}`))
+	})
+	body, err := client.Fundamentals(context.Background(), "earnings", "AAPL", Background)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"meta":{"symbol":"AAPL"},"earnings":[{"eps_actual":2.1}],"status":"ok"}` {
+		t.Fatalf("body = %s", body)
+	}
+	if m.credits != 20 || m.acquired[0] != Background {
+		t.Fatalf("an /earnings call took %d credits, want 20", m.credits)
+	}
+}
+
+func TestFundamentalsRefuseUnknownEndpointsWithoutACall(t *testing.T) {
+	client, m := serve(t, func(http.ResponseWriter, *http.Request) { t.Error("the API was called") })
+	_, err := client.Fundamentals(context.Background(), "time_series", "AAPL", Interactive)
+	if !IsRequestError(err) || m.credits != 0 {
+		t.Fatalf("err = %v, credits = %d", err, m.credits)
+	}
+	if IsFundamental("time_series") || !IsFundamental("statistics") {
+		t.Fatal("IsFundamental disagrees with the endpoint table")
 	}
 }

@@ -24,10 +24,14 @@ func (f fakeRules) Get(_ context.Context, userID, ruleID string) (rule.Rule, boo
 }
 
 type fakeSource struct {
-	calls   atomic.Int32
-	delay   time.Duration
-	candles map[string][]market.Candle
-	err     error
+	calls atomic.Int32
+	// fundamentals maps "endpoint symbol" to a response; a missing entry
+	// is answered as the API answers a symbol it has no data for.
+	fundamentals     map[string]string
+	fundamentalCalls atomic.Int32
+	delay            time.Duration
+	candles          map[string][]market.Candle
+	err              error
 }
 
 func (f *fakeSource) TimeSeries(_ context.Context, symbol, interval string, size int, _ market.Priority) ([]market.Candle, error) {
@@ -42,14 +46,44 @@ func (f *fakeSource) TimeSeries(_ context.Context, symbol, interval string, size
 	return f.candles[symbol], nil
 }
 
+func (f *fakeSource) Fundamentals(_ context.Context, endpoint, symbol string, _ market.Priority) (json.RawMessage, error) {
+	f.fundamentalCalls.Add(1)
+	time.Sleep(f.delay)
+	if f.err != nil {
+		return nil, f.err
+	}
+	body, ok := f.fundamentals[endpoint+" "+symbol]
+	if !ok {
+		return nil, &market.APIError{Code: 404, Message: "no data for " + symbol}
+	}
+	return json.RawMessage(body), nil
+}
+
 type memoryCache struct {
-	mu      sync.Mutex
-	fetched map[string]time.Time
-	candles map[string][]market.Candle
+	bodies    map[string][]byte
+	bodyTimes map[string]time.Time
+	mu        sync.Mutex
+	fetched   map[string]time.Time
+	candles   map[string][]market.Candle
 }
 
 func newMemoryCache() *memoryCache {
-	return &memoryCache{fetched: map[string]time.Time{}, candles: map[string][]market.Candle{}}
+	return &memoryCache{fetched: map[string]time.Time{}, candles: map[string][]market.Candle{},
+		bodies: map[string][]byte{}, bodyTimes: map[string]time.Time{}}
+}
+
+func (m *memoryCache) Fundamentals(_ context.Context, symbol, endpoint string) ([]byte, time.Time, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	body, ok := m.bodies[endpoint+" "+symbol]
+	return body, m.bodyTimes[endpoint+" "+symbol], ok, nil
+}
+
+func (m *memoryCache) SaveFundamentals(_ context.Context, symbol, endpoint string, body []byte, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bodies[endpoint+" "+symbol], m.bodyTimes[endpoint+" "+symbol] = body, at
+	return nil
 }
 
 func (m *memoryCache) FetchedAt(_ context.Context, symbol string) (time.Time, bool, error) {
@@ -199,5 +233,79 @@ func TestBacktestErrors(t *testing.T) {
 	}
 	if _, err := svc.Backtest(ctx, "u1", "r1", 30); !errors.Is(err, upstream) {
 		t.Errorf("upstream failure: %v, want it passed through", err)
+	}
+}
+
+const (
+	aaplEarnings = `{"earnings":[{"eps_estimate":1.98,"eps_actual":2.1,"surprise_prc":6.06}],"status":"ok"}`
+	msftEarnings = `{"earnings":[{"eps_estimate":3.1,"eps_actual":3.2,"surprise_prc":3.2}],"status":"ok"}`
+)
+
+func TestBacktestGatesOnAFieldPerSymbol(t *testing.T) {
+	cond := `{"all":[
+		{"left":{"field":"earnings.earnings.0.surprise_prc"},"op":"lt","right":{"value":5}},
+		{"left":{"field":"earnings.earnings.0.eps_actual"},"op":"gt","right":{"field":"earnings.earnings.0.eps_estimate"}},
+		{"left":{"price":{}},"op":"gt","right":{"value":10}}]}`
+	rules := fakeRules{"r1": storedRule("u1", []string{"AAPL", "MSFT", "SPY"}, cond)}
+	rising := []market.Candle{day(8, 9), day(9, 11), day(10, 12)}
+	source := &fakeSource{
+		candles:      map[string][]market.Candle{"AAPL": rising, "MSFT": rising, "SPY": rising},
+		fundamentals: map[string]string{"earnings AAPL": aaplEarnings, "earnings MSFT": msftEarnings},
+	}
+	svc, _ := newService(rules, source)
+
+	alerts, err := svc.Backtest(context.Background(), "u1", "r1", 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// AAPL's surprise is above 5, SPY has no earnings at all: only MSFT.
+	if len(alerts) != 1 || alerts[0].Symbol != "MSFT" || alerts[0].Date != day(9, 0).Start {
+		t.Fatalf("alerts = %+v, want one for MSFT on 12-09", alerts)
+	}
+	if alerts[0].Values["earnings.earnings.0.surprise_prc"] != 3.2 || alerts[0].Values["price"] != 11 {
+		t.Fatalf("values = %v, want the field and the price that fired", alerts[0].Values)
+	}
+	if source.fundamentalCalls.Load() != 3 {
+		t.Fatalf("%d fundamentals calls, want 3: one per symbol although the rule reads three fields", source.fundamentalCalls.Load())
+	}
+}
+
+func TestFundamentalsAreFetchedOnceADayEvenWhenThereIsNoData(t *testing.T) {
+	source := &fakeSource{fundamentals: map[string]string{"earnings AAPL": aaplEarnings}}
+	svc, _ := newService(nil, source)
+	ctx := context.Background()
+
+	for range 3 {
+		if got, err := svc.Fundamentals(ctx, "AAPL", "earnings", market.Interactive); err != nil || got == nil {
+			t.Fatalf("AAPL: %v, %v", got, err)
+		}
+		if got, err := svc.Fundamentals(ctx, "SPY", "earnings", market.Interactive); err != nil || got != nil {
+			t.Fatalf("SPY: %v, %v; want no data and no error", got, err)
+		}
+	}
+	if source.fundamentalCalls.Load() != 2 {
+		t.Fatalf("%d calls, want 2: one per symbol for the day", source.fundamentalCalls.Load())
+	}
+
+	svc.now = func() time.Time { return noon.Add(24 * time.Hour) }
+	if _, err := svc.Fundamentals(ctx, "AAPL", "earnings", market.Interactive); err != nil {
+		t.Fatal(err)
+	}
+	if source.fundamentalCalls.Load() != 3 {
+		t.Fatalf("%d calls after the day changed, want 3: fundamentals must be no older than a day", source.fundamentalCalls.Load())
+	}
+}
+
+func TestFundamentalsFailureIsPassedOnAndNotCached(t *testing.T) {
+	upstream := errors.New("upstream down")
+	source := &fakeSource{err: upstream}
+	svc, _ := newService(nil, source)
+	if _, err := svc.Fundamentals(context.Background(), "AAPL", "earnings", market.Interactive); !errors.Is(err, upstream) {
+		t.Fatalf("err = %v", err)
+	}
+	source.err = nil
+	source.fundamentals = map[string]string{"earnings AAPL": aaplEarnings}
+	if got, err := svc.Fundamentals(context.Background(), "AAPL", "earnings", market.Interactive); err != nil || got == nil {
+		t.Fatalf("after recovery: %v, %v", got, err)
 	}
 }

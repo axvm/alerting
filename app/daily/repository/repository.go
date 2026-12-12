@@ -79,3 +79,29 @@ func (r *Repository) Save(ctx context.Context, symbol string, candles []market.C
 	}
 	return nil
 }
+
+// Fundamentals returns the cached response of an endpoint for the symbol and
+// when it was fetched; ok is false if it never was.
+func (r *Repository) Fundamentals(ctx context.Context, symbol, endpoint string) (body []byte, fetchedAt time.Time, ok bool, err error) {
+	err = r.pool.QueryRow(ctx, `SELECT body, fetched_at FROM fundamentals WHERE symbol = $1 AND endpoint = $2`, symbol, endpoint).
+		Scan(&body, &fetchedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, false, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, false, fmt.Errorf("fundamentals: read: %w", err)
+	}
+	return body, fetchedAt, true, nil
+}
+
+// SaveFundamentals stores an endpoint's response for the symbol.
+func (r *Repository) SaveFundamentals(ctx context.Context, symbol, endpoint string, body []byte, fetchedAt time.Time) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO fundamentals (symbol, endpoint, body, fetched_at) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (symbol, endpoint) DO UPDATE SET body = EXCLUDED.body, fetched_at = EXCLUDED.fetched_at`,
+		symbol, endpoint, body, fetchedAt)
+	if err != nil {
+		return fmt.Errorf("fundamentals: save: %w", err)
+	}
+	return nil
+}

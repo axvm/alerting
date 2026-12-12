@@ -37,8 +37,9 @@ type Firing struct {
 
 // BuildDays computes, for each candle, the value of every operand the
 // condition reads: price is the close, an indicator is computed over the
-// candles up to and including that day.
-func BuildDays(cond *condition.Condition, candles []market.Candle) ([]Day, error) {
+// candles up to and including that day, and a field is its current value
+// from fields, the same on every day.
+func BuildDays(cond *condition.Condition, candles []market.Candle, fields Values) ([]Day, error) {
 	type series struct {
 		key  string
 		calc indicator.Calculator
@@ -63,7 +64,10 @@ func BuildDays(cond *condition.Condition, candles []market.Candle) ([]Day, error
 
 	days := make([]Day, len(candles))
 	for i, candle := range candles {
-		values := make(Values, len(indicators)+1)
+		values := make(Values, len(indicators)+len(fields)+1)
+		for key, value := range fields {
+			values[key] = value
+		}
 		if price {
 			values[condition.PriceKey] = candle.Close
 		}

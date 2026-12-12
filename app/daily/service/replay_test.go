@@ -41,7 +41,7 @@ func dates(firings []Firing) string {
 func replay(t *testing.T, cond string, window int, closes ...float64) []Firing {
 	t.Helper()
 	c := parse(t, cond)
-	days, err := BuildDays(c, candles(closes...))
+	days, err := BuildDays(c, candles(closes...), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +83,16 @@ func TestDayBeforeTheWindowSetsTheStartingState(t *testing.T) {
 
 func TestBuildDaysComputesIndicatorsOverTheWholeHistory(t *testing.T) {
 	cond := parse(t, `{"left":{"price":{}},"op":"gt","right":{"indicator":{"name":"sma","interval":"1day","time_period":3}}}`)
-	days, err := BuildDays(cond, candles(10, 20, 30, 40))
+	days, err := BuildDays(cond, candles(10, 20, 30, 40), Values{"earnings.earnings.0.eps_actual": 2.1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	key := "sma:1day:time_period=3"
 	if _, ok := days[1].Values[key]; ok {
 		t.Fatal("SMA(3) has a value on the second day")
+	}
+	if days[0].Values["earnings.earnings.0.eps_actual"] != 2.1 || days[3].Values["earnings.earnings.0.eps_actual"] != 2.1 {
+		t.Fatal("a field must have its current value on every day")
 	}
 	if days[2].Values[key] != 20 || days[3].Values[key] != 30 || days[3].Values["price"] != 40 {
 		t.Fatalf("days = %+v", days)
@@ -98,7 +101,7 @@ func TestBuildDaysComputesIndicatorsOverTheWholeHistory(t *testing.T) {
 
 func TestBuildDaysRefusesIntradayIndicators(t *testing.T) {
 	cond := parse(t, `{"left":{"indicator":{"name":"rsi","interval":"5min","time_period":14}},"op":"lt","right":{"value":30}}`)
-	if _, err := BuildDays(cond, candles(1, 2, 3)); !errors.Is(err, ErrNotDaily) {
+	if _, err := BuildDays(cond, candles(1, 2, 3), nil); !errors.Is(err, ErrNotDaily) {
 		t.Fatalf("err = %v, want ErrNotDaily", err)
 	}
 }
@@ -119,20 +122,23 @@ func TestReplayMatchesPublicDailyCases(t *testing.T) {
 			RSI   float64 `json:"rsi_14"`
 			SMA   float64 `json:"sma_20"`
 		} `json:"candles"`
+		Earnings map[string]any `json:"earnings"`
+	}
+	type dailyCase = struct {
+		ID   string `json:"id"`
+		Days int    `json:"days"`
+		Rule struct {
+			Symbols   []string        `json:"symbols"`
+			Condition json.RawMessage `json:"condition"`
+		} `json:"rule"`
+		Expected []struct {
+			Symbol string `json:"symbol"`
+			Date   string `json:"date"`
+		} `json:"expected"`
 	}
 	var cases struct {
-		Daily []struct {
-			ID   string `json:"id"`
-			Days int    `json:"days"`
-			Rule struct {
-				Symbols   []string        `json:"symbols"`
-				Condition json.RawMessage `json:"condition"`
-			} `json:"rule"`
-			Expected []struct {
-				Symbol string `json:"symbol"`
-				Date   string `json:"date"`
-			} `json:"expected"`
-		} `json:"daily"`
+		Daily        []dailyCase `json:"daily"`
+		Fundamentals []dailyCase `json:"fundamentals"`
 	}
 	if err := json.Unmarshal(rawCandles, &data); err != nil {
 		t.Fatal(err)
@@ -140,24 +146,36 @@ func TestReplayMatchesPublicDailyCases(t *testing.T) {
 	if err := json.Unmarshal(rawCases, &cases); err != nil {
 		t.Fatal(err)
 	}
-	if len(cases.Daily) == 0 {
-		t.Fatal("no daily cases found")
+	if len(cases.Daily) == 0 || len(cases.Fundamentals) == 0 {
+		t.Fatal("no daily or fundamentals cases found")
 	}
 
-	for _, tc := range cases.Daily {
+	for _, tc := range append(cases.Daily, cases.Fundamentals...) {
 		t.Run(tc.ID, func(t *testing.T) {
 			cond := parse(t, string(tc.Rule.Condition))
 			var got, want []string
 			for _, symbol := range tc.Rule.Symbols {
+				// Fields come from the symbol's /earnings response; a
+				// symbol without one, such as an ETF, has none.
+				fields := Values{}
+				for _, operand := range cond.Operands() {
+					if f, ok := operand.(condition.Field); ok {
+						if v, ok := f.Resolve(data.Earnings[symbol]); ok {
+							fields[f.Key()] = v
+						}
+					}
+				}
 				var days []Day
 				for _, row := range data.Candles[symbol] {
 					date, err := time.Parse("2006-01-02", row.Date)
 					if err != nil {
 						t.Fatal(err)
 					}
-					days = append(days, Day{Date: date, Values: Values{
-						"price": row.Close, "rsi:1day:time_period=14": row.RSI, "sma:1day:time_period=20": row.SMA,
-					}})
+					values := Values{"price": row.Close, "rsi:1day:time_period=14": row.RSI, "sma:1day:time_period=20": row.SMA}
+					for key, value := range fields {
+						values[key] = value
+					}
+					days = append(days, Day{Date: date, Values: values})
 				}
 				for _, f := range Replay(cond, days, tc.Days) {
 					got = append(got, symbol+" "+f.Date.Format("2006-01-02"))

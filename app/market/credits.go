@@ -41,21 +41,23 @@ func NewCredits(pool *pgxpool.Pool, limit, reserve int) *Credits {
 	}}
 }
 
-const takeCreditSQL = `
-INSERT INTO api_credits (minute, used) VALUES (date_trunc('minute', now()), 1)
-ON CONFLICT (minute) DO UPDATE SET used = api_credits.used + 1 WHERE api_credits.used < $1
+const takeCreditsSQL = `
+INSERT INTO api_credits (minute, used) VALUES (date_trunc('minute', now()), $2)
+ON CONFLICT (minute) DO UPDATE SET used = api_credits.used + $2 WHERE api_credits.used + $2 <= $1
 RETURNING used`
 
-// Acquire takes one credit, waiting for the next minute when this one has
-// none left for the caller's priority.
-func (c *Credits) Acquire(ctx context.Context, priority Priority) error {
+// Acquire takes credits for one call, waiting for the next minute when this
+// one has too few left for the caller's priority.
+func (c *Credits) Acquire(ctx context.Context, priority Priority, credits int) error {
 	ceiling := c.limit
+	// A call dearer than what background work may spend would wait for
+	// ever, so the reserve never shrinks the ceiling below the call's cost.
 	if priority == Background {
-		ceiling -= c.reserve
+		ceiling = max(ceiling-c.reserve, credits)
 	}
 	for {
 		var used int
-		err := c.pool.QueryRow(ctx, takeCreditSQL, ceiling).Scan(&used)
+		err := c.pool.QueryRow(ctx, takeCreditsSQL, ceiling, credits).Scan(&used)
 		if err == nil {
 			return nil
 		}

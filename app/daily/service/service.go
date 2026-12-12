@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -32,13 +33,16 @@ type Rules interface {
 // Source fetches candles from the market.
 type Source interface {
 	TimeSeries(ctx context.Context, symbol, interval string, size int, priority market.Priority) ([]market.Candle, error)
+	Fundamentals(ctx context.Context, endpoint, symbol string, priority market.Priority) (json.RawMessage, error)
 }
 
-// Cache stores closed daily candles.
+// Cache stores closed daily candles and fundamentals responses.
 type Cache interface {
 	FetchedAt(ctx context.Context, symbol string) (time.Time, bool, error)
 	Candles(ctx context.Context, symbol string) ([]market.Candle, error)
 	Save(ctx context.Context, symbol string, candles []market.Candle, fetchedAt time.Time) error
+	Fundamentals(ctx context.Context, symbol, endpoint string) (body []byte, fetchedAt time.Time, ok bool, err error)
+	SaveFundamentals(ctx context.Context, symbol, endpoint string, body []byte, fetchedAt time.Time) error
 }
 
 // Alert is one firing found by a backtest.
@@ -55,19 +59,13 @@ type Service struct {
 	cache  Cache
 	now    func() time.Time
 
-	mu       sync.Mutex
-	inFlight map[string]*fetch
-}
-
-type fetch struct {
-	done    chan struct{}
-	candles []market.Candle
-	err     error
+	candleFetches      flights[[]market.Candle]
+	fundamentalFetches flights[[]byte]
 }
 
 // New returns a daily service.
 func New(rules Rules, source Source, cache Cache) *Service {
-	return &Service{rules: rules, source: source, cache: cache, now: time.Now, inFlight: make(map[string]*fetch)}
+	return &Service{rules: rules, source: source, cache: cache, now: time.Now}
 }
 
 // Backtest returns what the rule would have fired over the last days
@@ -106,7 +104,12 @@ func (s *Service) Backtest(ctx context.Context, userID, ruleID string, days int)
 				errs[i] = fmt.Errorf("%s: %w", symbol, err)
 				return
 			}
-			history, err := BuildDays(cond, candles)
+			fields, err := s.FieldValues(ctx, cond, symbol, market.Interactive)
+			if err != nil {
+				errs[i] = fmt.Errorf("%s: %w", symbol, err)
+				return
+			}
+			history, err := BuildDays(cond, candles, fields)
 			if err != nil {
 				errs[i] = err
 				return
@@ -141,29 +144,9 @@ func (s *Service) Candles(ctx context.Context, symbol string, priority market.Pr
 		return s.cache.Candles(ctx, symbol)
 	}
 
-	s.mu.Lock()
-	f := s.inFlight[symbol]
-	if f == nil {
-		f = &fetch{done: make(chan struct{})}
-		s.inFlight[symbol] = f
-		go func() {
-			// The fetch outlives the caller that started it: others may
-			// be waiting on it, and its result is worth caching anyway.
-			f.candles, f.err = s.refresh(context.WithoutCancel(ctx), symbol, priority, today)
-			s.mu.Lock()
-			delete(s.inFlight, symbol)
-			s.mu.Unlock()
-			close(f.done)
-		}()
-	}
-	s.mu.Unlock()
-
-	select {
-	case <-f.done:
-		return f.candles, f.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return s.candleFetches.do(ctx, symbol, func(ctx context.Context) ([]market.Candle, error) {
+		return s.refresh(ctx, symbol, priority, today)
+	})
 }
 
 func (s *Service) refresh(ctx context.Context, symbol string, priority market.Priority, today time.Time) ([]market.Candle, error) {
