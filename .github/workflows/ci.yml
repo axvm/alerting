@@ -11,6 +11,21 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Tests of the stores run on a real Postgres: each takes a database of
+    # its own on this server. Without TEST_DATABASE_URL they are skipped.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: alertengine
+          POSTGRES_PASSWORD: alertengine
+          POSTGRES_DB: alertengine
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U alertengine"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://alertengine:alertengine@localhost:5432/alertengine?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

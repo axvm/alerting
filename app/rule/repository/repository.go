@@ -43,14 +43,14 @@ func (r *Repository) Create(ctx context.Context, rl rule.Rule) error {
 // List returns the user's rules, oldest first.
 func (r *Repository) List(ctx context.Context, userID string) ([]rule.Rule, error) {
 	rows, err := r.pool.Query(ctx,
-		`SELECT rule_id, user_id, name, symbols, condition FROM rules WHERE user_id = $1 ORDER BY created_at, rule_id`, userID)
+		`SELECT rule_id, user_id, name, symbols, condition, stream FROM rules WHERE user_id = $1 ORDER BY created_at, rule_id`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("rules: list: %w", err)
 	}
 	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rule.Rule, error) {
 		var rl rule.Rule
 		var condition []byte
-		err := row.Scan(&rl.ID, &rl.UserID, &rl.Name, &rl.Symbols, &condition)
+		err := row.Scan(&rl.ID, &rl.UserID, &rl.Name, &rl.Symbols, &condition, &rl.Stream)
 		rl.Condition = condition
 		return rl, err
 	})

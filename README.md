@@ -159,6 +159,19 @@ The API is stateless and runs as many replicas as needed. `ws-ingest` and
 `daily` are single processes: the stream allows few connections, and the
 daily work is bounded by API credits, not CPU.
 
+### Tests
+
+```sh
+go test -race ./...
+TEST_DATABASE_URL='postgres://alertengine:alertengine@localhost:55432/alertengine?sslmode=disable' go test -race ./...
+```
+
+The second form also runs the tests of the stores on a real Postgres (the
+one from Docker Compose will do): each test creates a database of its own
+and drops it. They cover what only the database can guarantee: one alert
+for a firing committed twice or by two engines at once, and one credit
+budget shared by concurrent processes. CI runs them.
+
 ## Behaviour worth knowing
 
 - **Tick time.** The live stream stamps every price with the start of its
