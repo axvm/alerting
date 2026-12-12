@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"alertengine/app/platform/postgres"
 	"alertengine/app/platform/postgres/pgtest"
@@ -14,7 +15,21 @@ import (
 // caller may fail.
 func TestMigrationsRunFromManyProcessesAtOnceAreAppliedOnce(t *testing.T) {
 	pool := pgtest.OpenEmpty(t)
-	ctx := context.Background()
+	// If the callers ever block each other, fail in seconds, not after the
+	// test binary's ten minutes.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Leave the pool two connections, fewer than there are callers: one
+	// holds the lock while another waits for it. A migration that needed a
+	// second connection while holding the lock would now wait for ever.
+	for range pool.Config().MaxConns - 2 {
+		held, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
+	}
 
 	var mu sync.Mutex
 	applied := make(map[string]int)

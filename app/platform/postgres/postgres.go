@@ -36,26 +36,27 @@ const migrateLock int64 = 0x616c657274 // "alert"
 //
 // Several processes may call it at once, as every pod does when it starts:
 // a lock in Postgres lets one of them through at a time, and the rest find
-// nothing left to apply.
+// nothing left to apply. Everything runs on the one connection that holds
+// the lock, so a caller never needs a second one while others wait.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
-	lock, err := pool.Acquire(ctx)
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: migrate: %w", err)
 	}
-	defer lock.Release()
-	if _, err := lock.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLock); err != nil {
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLock); err != nil {
 		return nil, fmt.Errorf("postgres: take the migration lock: %w", err)
 	}
 	defer func() {
 		// The caller's context may be over; the lock must go regardless.
-		_, _ = lock.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrateLock)
+		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrateLock)
 	}()
 
 	const createTable = `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version text PRIMARY KEY,
 		applied_at timestamptz NOT NULL DEFAULT now()
 	)`
-	if _, err := pool.Exec(ctx, createTable); err != nil {
+	if _, err := conn.Exec(ctx, createTable); err != nil {
 		return nil, fmt.Errorf("postgres: create schema_migrations: %w", err)
 	}
 
@@ -67,7 +68,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	var applied []string
 	for _, entry := range entries {
 		version := entry.Name()
-		done, err := applyOne(ctx, pool, version)
+		done, err := applyOne(ctx, conn, version)
 		if err != nil {
 			return applied, fmt.Errorf("postgres: migration %s: %w", version, err)
 		}
@@ -78,14 +79,14 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	return applied, nil
 }
 
-func applyOne(ctx context.Context, pool *pgxpool.Pool, version string) (bool, error) {
+func applyOne(ctx context.Context, conn *pgxpool.Conn, version string) (bool, error) {
 	body, err := migrations.ReadFile("migrations/" + version)
 	if err != nil {
 		return false, err
 	}
 
 	applied := false
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT DO NOTHING`, version)
 		if err != nil {
 			return err
