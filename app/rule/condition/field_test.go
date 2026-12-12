@@ -95,3 +95,29 @@ func TestFieldRejections(t *testing.T) {
 		t.Errorf("field with an intraday indicator: err = %v", err)
 	}
 }
+
+func TestNewsRule(t *testing.T) {
+	c, err := Parse(json.RawMessage(`{"news":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.News() || !c.Daily() || len(c.Operands()) != 0 {
+		t.Fatalf("news = %v, daily = %v, operands = %v; want a news rule kept off the tick stream", c.News(), c.Daily(), c.Operands())
+	}
+	if other, _ := Parse(json.RawMessage(`{"left":{"price":{}},"op":"gt","right":{"value":1}}`)); other.News() {
+		t.Fatal("a price rule reported as a news rule")
+	}
+
+	rejected := map[string]string{
+		`{"news":{"contains":"x"}}`: "takes no parameters",
+		`{"news":7}`:                "must be an object",
+		`{"news":{},"all":[]}`:      "only key",
+		`{"all":[{"news":{}}]}`:     "whole condition",
+		`{"any":[{"left":{"price":{}},"op":"gt","right":{"value":1}},{"news":{}}]}`: "whole condition",
+	}
+	for raw, want := range rejected {
+		if _, err := Parse(json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want it to mention %q", raw, err, want)
+		}
+	}
+}

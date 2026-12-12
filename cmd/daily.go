@@ -40,7 +40,7 @@ func newDailyCommand() *cobra.Command {
 			data := dailyservice.New(rulerepository.New(pool), client, store)
 
 			log.Info("daily worker running")
-			return dailyworker.New(store, data, enginerepository.NewStore(pool), log).Run(ctx)
+			return dailyworker.New(store, data, client, enginerepository.NewStore(pool), log).Run(ctx)
 		},
 	}
 }

@@ -218,3 +218,78 @@ func (r *Repository) Advance(ctx context.Context, ruleID, symbol string, seq int
 	}
 	return nil
 }
+
+// NewsSymbols returns up to limit symbols of news rules whose news was not
+// fetched since the given moment.
+func (r *Repository) NewsSymbols(ctx context.Context, since time.Time, limit int) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT s.symbol
+		FROM rules r CROSS JOIN LATERAL unnest(r.symbols) AS s(symbol)
+		LEFT JOIN news_fetches f ON f.symbol = s.symbol
+		WHERE NOT r.stream AND r.condition ? 'news' AND (f.fetched_at IS NULL OR f.fetched_at < $1)
+		ORDER BY s.symbol LIMIT $2`, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("news symbols: %w", err)
+	}
+	symbols, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("news symbols: %w", err)
+	}
+	return symbols, nil
+}
+
+// SaveNews records the items fetched for a symbol. An item not seen before
+// is marked as first seen now, except on the symbol's first fetch, where
+// everything already published keeps its publication time.
+func (r *Repository) SaveNews(ctx context.Context, symbol string, items []market.News, now time.Time) error {
+	ids := make([]string, len(items))
+	published := make([]time.Time, len(items))
+	titles := make([]string, len(items))
+	for i, item := range items {
+		ids[i], published[i], titles[i] = item.ID, item.Published, item.Title
+	}
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO news_items (symbol, news_id, published_at, title, first_seen_at)
+			SELECT $1, i, p, t,
+				CASE WHEN EXISTS (SELECT 1 FROM news_fetches WHERE symbol = $1) THEN $5::timestamptz ELSE p END
+			FROM unnest($2::text[], $3::timestamptz[], $4::text[]) AS x(i, p, t)
+			ON CONFLICT DO NOTHING`, symbol, ids, published, titles, now)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO news_fetches (symbol, fetched_at) VALUES ($1, $2)
+			ON CONFLICT (symbol) DO UPDATE SET fetched_at = EXCLUDED.fetched_at`, symbol, now)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("save news: %w", err)
+	}
+	return nil
+}
+
+// The alert id and the firing number both derive from the news item, so an
+// item gives a rule one alert however often this runs, and a run cut short
+// by a crash is completed by the next one.
+const fireNewsSQL = `
+INSERT INTO alerts (alert_id, user_id, rule_id, symbol, gen, triggered_at, detected_at, "values")
+SELECT 'a_' || left(encode(sha256(convert_to(r.rule_id || '|' || n.symbol || '|' || n.news_id, 'UTF8')), 'hex'), 20),
+	r.user_id, r.rule_id, n.symbol, ('x' || left(md5(n.news_id), 15))::bit(60)::bigint,
+	n.published_at, clock_timestamp(), jsonb_build_object('news_id', n.news_id, 'title', n.title)
+FROM rules r
+CROSS JOIN LATERAL unnest(r.symbols) AS s(symbol)
+JOIN news_items n ON n.symbol = s.symbol
+WHERE NOT r.stream AND r.condition ? 'news'
+	AND n.first_seen_at > r.created_at AND n.first_seen_at > $1
+ON CONFLICT DO NOTHING`
+
+// FireNews creates the alerts owed by news rules for items first seen since
+// the given moment, and returns how many it created.
+func (r *Repository) FireNews(ctx context.Context, since time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, fireNewsSQL, since)
+	if err != nil {
+		return 0, fmt.Errorf("fire news: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

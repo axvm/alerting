@@ -32,6 +32,12 @@ type world struct {
 	fetched map[string]bool                // candles refreshed today
 	fields  map[string]service.Values      // by symbol
 
+	newsBySymbol map[string][]market.News // what the market has
+	newsRules    []string                 // symbols news rules follow
+	newsSeen     map[string]bool          // items saved, by symbol and id
+	newsPolls    map[string]int
+	newsFired    int
+
 	candleFetches      map[string]int
 	fundamentalFetches []string
 	transitions        []engine.Transition
@@ -41,6 +47,7 @@ func newWorld() *world {
 	return &world{
 		state: map[string]*repository.Pending{}, candles: map[string][]market.Candle{}, fetched: map[string]bool{},
 		fields: map[string]service.Values{}, candleFetches: map[string]int{},
+		newsBySymbol: map[string][]market.News{}, newsSeen: map[string]bool{}, newsPolls: map[string]int{},
 	}
 }
 
@@ -153,8 +160,36 @@ func (w *world) firings() []engine.Transition {
 	return fired
 }
 
+func (w *world) NewsSymbols(context.Context, time.Time, int) ([]string, error) {
+	return w.newsRules, nil
+}
+
+func (w *world) PressReleases(_ context.Context, symbol string, priority market.Priority) ([]market.News, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if priority != market.Background {
+		panic("the worker must fetch at background priority")
+	}
+	w.newsPolls[symbol]++
+	return w.newsBySymbol[symbol], nil
+}
+
+func (w *world) SaveNews(_ context.Context, symbol string, items []market.News, _ time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, item := range items {
+		w.newsSeen[symbol+" "+item.ID] = true
+	}
+	return nil
+}
+
+func (w *world) FireNews(context.Context, time.Time) (int64, error) {
+	w.newsFired++
+	return 0, nil
+}
+
 func newWorker(w *world) *Worker {
-	return New(w, w, w, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return New(w, w, w, w, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func TestCycleFetchesEachSymbolOnceAndFiresOnce(t *testing.T) {
@@ -261,5 +296,25 @@ func TestFundamentalsAreFetchedOncePerSymbolAndEndpointCheapestFirst(t *testing.
 	fired := w.firings()
 	if len(fired) != 2 || fired[0].Symbol != "MSFT" || fired[1].Symbol != "MSFT" {
 		t.Fatalf("firings = %+v, want r2 and r3 on MSFT only", fired)
+	}
+}
+
+func TestNewsIsFetchedSavedAndThenFired(t *testing.T) {
+	w := newWorld()
+	w.newsRules = []string{"AAPL", "SPY"}
+	w.newsBySymbol["AAPL"] = []market.News{{ID: "n1", Title: "first"}, {ID: "n2", Title: "second"}}
+	worker := newWorker(w)
+
+	if err := worker.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w.newsPolls["AAPL"] != 1 || w.newsPolls["SPY"] != 1 {
+		t.Fatalf("polls = %v, want one call per symbol", w.newsPolls)
+	}
+	if !w.newsSeen["AAPL n1"] || !w.newsSeen["AAPL n2"] || len(w.newsSeen) != 2 {
+		t.Fatalf("saved = %v, want both AAPL items and nothing for SPY", w.newsSeen)
+	}
+	if w.newsFired != 1 {
+		t.Fatalf("news rules were fired %d times in one cycle, want once, after the items were saved", w.newsFired)
 	}
 }

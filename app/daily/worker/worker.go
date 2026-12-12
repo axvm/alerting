@@ -24,6 +24,11 @@ const (
 	symbolsPerCycle = 500
 	// fundamentalsPerCycle bounds one cycle's fundamentals calls likewise.
 	fundamentalsPerCycle = 50
+	// newsEvery is how often a symbol's news is fetched: one credit each.
+	newsEvery = time.Minute
+	// newsWindow is how far back an unfired news item is still fired. It
+	// only has to cover the worker being down.
+	newsWindow = 48 * time.Hour
 )
 
 // Store is what the worker reads and writes in the database.
@@ -33,6 +38,14 @@ type Store interface {
 	FreshFundamentals(ctx context.Context, since time.Time) (map[string]bool, error)
 	Pending(ctx context.Context) ([]repository.Pending, error)
 	Advance(ctx context.Context, ruleID, symbol string, seq int64) error
+	NewsSymbols(ctx context.Context, since time.Time, limit int) ([]string, error)
+	SaveNews(ctx context.Context, symbol string, items []market.News, now time.Time) error
+	FireNews(ctx context.Context, since time.Time) (int64, error)
+}
+
+// NewsSource fetches a symbol's recent news.
+type NewsSource interface {
+	PressReleases(ctx context.Context, symbol string, priority market.Priority) ([]market.News, error)
 }
 
 // Data serves daily candles and fundamentals, fetching what is stale.
@@ -52,6 +65,7 @@ type Committer interface {
 type Worker struct {
 	store     Store
 	data      Data
+	news      NewsSource
 	committer Committer
 	log       *slog.Logger
 	now       func() time.Time
@@ -62,9 +76,9 @@ type Worker struct {
 }
 
 // New returns a daily worker.
-func New(store Store, data Data, committer Committer, log *slog.Logger) *Worker {
+func New(store Store, data Data, news NewsSource, committer Committer, log *slog.Logger) *Worker {
 	return &Worker{
-		store: store, data: data, committer: committer, log: log, now: time.Now, every: cycleEvery,
+		store: store, data: data, news: news, committer: committer, log: log, now: time.Now, every: cycleEvery,
 		symbols: symbolsPerCycle, fundamentals: fundamentalsPerCycle,
 	}
 }
@@ -83,9 +97,12 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
-// Cycle refreshes stale data, then evaluates the rules that have a candle
-// they have not seen.
+// Cycle fires news rules, refreshes stale data, then evaluates the rules
+// that have a candle they have not seen.
 func (w *Worker) Cycle(ctx context.Context) error {
+	if err := w.fireNews(ctx); err != nil {
+		return err
+	}
 	today := w.now().UTC().Truncate(24 * time.Hour)
 	if err := w.refreshCandles(ctx, today); err != nil {
 		return err
@@ -94,6 +111,33 @@ func (w *Worker) Cycle(ctx context.Context) error {
 		return err
 	}
 	return w.evaluate(ctx)
+}
+
+// fireNews fetches the news of every symbol a news rule follows and fires
+// each rule once per item that is new since the rule was created.
+func (w *Worker) fireNews(ctx context.Context) error {
+	now := w.now()
+	symbols, err := w.store.NewsSymbols(ctx, now.Add(-newsEvery), w.symbols)
+	if err != nil {
+		return err
+	}
+	w.each(ctx, len(symbols), func(i int) {
+		items, err := w.news.PressReleases(ctx, symbols[i], market.Background)
+		if err == nil {
+			err = w.store.SaveNews(ctx, symbols[i], items, w.now())
+		}
+		if err != nil && ctx.Err() == nil {
+			w.log.Warn("news not refreshed", "symbol", symbols[i], "error", err)
+		}
+	})
+	fired, err := w.store.FireNews(ctx, now.Add(-newsWindow))
+	if err != nil {
+		return err
+	}
+	if fired > 0 {
+		w.log.Info("news alerts created", "count", fired)
+	}
+	return nil
 }
 
 func (w *Worker) refreshCandles(ctx context.Context, today time.Time) error {

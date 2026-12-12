@@ -42,6 +42,7 @@ type Condition struct {
 	root     node
 	operands []Operand
 	daily    bool
+	news     bool
 }
 
 // Parse validates raw and builds its tree. A failure is always an *Error.
@@ -80,8 +81,10 @@ func Parse(raw json.RawMessage) (*Condition, error) {
 	if fields && intraday {
 		return nil, invalid("condition", "mixes a field with intraday indicators; fundamentals belong to daily rules, so use interval %s", DailyInterval)
 	}
-	// Fundamentals change at most daily, so a rule reading one is daily.
-	daily = daily || fields
+	// Fundamentals change at most daily, so a rule reading one is daily. A
+	// news rule is not driven by ticks either.
+	_, c.news = root.(news)
+	daily = daily || fields || c.news
 	c.daily = daily
 	return c, nil
 }
@@ -91,6 +94,12 @@ func Parse(raw json.RawMessage) (*Condition, error) {
 // each tick of the stream.
 func (c *Condition) Daily() bool {
 	return c.daily
+}
+
+// News reports whether this is a news rule: it fires once per fresh news
+// item about its symbol instead of on a condition turning true.
+func (c *Condition) News() bool {
+	return c.news
 }
 
 // Eval reports whether the condition holds at cur. prev is the snapshot of
@@ -114,6 +123,14 @@ func (c *Condition) Values(s Snapshot) map[string]float64 {
 	}
 	return values
 }
+
+// news is {"news": {}}: the rule fires once for every fresh news item about
+// the symbol. Items are events, not a state that turns true and false, so
+// the node is never true and the daily worker fires such a rule itself.
+type news struct{}
+
+func (news) eval(_, _ Snapshot) bool { return false }
+func (news) visit(func(Operand))     {}
 
 type node interface {
 	eval(prev, cur Snapshot) bool
@@ -185,6 +202,21 @@ func (p *parser) node(raw json.RawMessage, path string, depth int) (node, error)
 	fields, err := object(raw, path)
 	if err != nil {
 		return nil, err
+	}
+
+	if body, ok := fields["news"]; ok {
+		options, err := object(body, path+".news")
+		switch {
+		case depth > 0:
+			return nil, invalid(path, "news must be the whole condition; it cannot be combined with others")
+		case len(fields) != 1:
+			return nil, invalid(path, "%q must be the only key of its object", "news")
+		case err != nil:
+			return nil, err
+		case len(options) != 0:
+			return nil, invalid(path+".news", "takes no parameters; write {}")
+		}
+		return news{}, nil
 	}
 
 	for _, kind := range []string{"all", "any"} {

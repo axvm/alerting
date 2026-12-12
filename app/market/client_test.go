@@ -188,3 +188,35 @@ func TestFundamentalsRefuseUnknownEndpointsWithoutACall(t *testing.T) {
 		t.Fatal("IsFundamental disagrees with the endpoint table")
 	}
 }
+
+func TestPressReleases(t *testing.T) {
+	client, m := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/press_releases" || r.URL.Query().Get("symbol") != "AAPL" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"pagination":{"current_page":1},"press_releases":[
+			{"id":"20261203FL11710","datetime":"2026-12-03T14:57:00Z","title":"First","body":"<p>long</p>"},
+			{"id":"","datetime":"2026-12-02T10:00:00Z","title":"no id"},
+			{"id":"20261111LN94956","datetime":"2026-11-11T13:37:00Z","title":"Second"}],"status":"ok"}`))
+	})
+	news, err := client.PressReleases(context.Background(), "AAPL", Background)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(news) != 2 || news[0].ID != "20261203FL11710" || news[0].Title != "First" ||
+		!news[0].Published.Equal(time.Date(2026, 12, 3, 14, 57, 0, 0, time.UTC)) || news[1].ID != "20261111LN94956" {
+		t.Fatalf("news = %+v", news)
+	}
+	if m.credits != 1 {
+		t.Fatalf("took %d credits, want 1", m.credits)
+	}
+}
+
+func TestPressReleasesForASymbolWithoutNews(t *testing.T) {
+	client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"pagination":{"current_page":1},"press_releases":[],"status":"ok"}`))
+	})
+	if news, err := client.PressReleases(context.Background(), "SPY", Background); err != nil || len(news) != 0 {
+		t.Fatalf("news = %+v, err = %v", news, err)
+	}
+}
