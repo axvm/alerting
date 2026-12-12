@@ -1,4 +1,4 @@
-// Package event defines the messages on the ticks topic. Ticks and rule
+// Package event defines the messages on the events topic. Ticks and rule
 // changes for one symbol share a partition, so the engine sees them in the
 // order they were published.
 package event
@@ -93,6 +93,8 @@ func Decode(value []byte) (Envelope, error) {
 // Publisher writes envelopes to the topic.
 type Publisher struct {
 	client *kgo.Client
+	// rules, when set, is a topic that gets a copy of every rule change.
+	rules string
 }
 
 // NewPublisher returns a publisher that produces through client.
@@ -100,25 +102,48 @@ func NewPublisher(client *kgo.Client) *Publisher {
 	return &Publisher{client: client}
 }
 
+// MirrorRuleChanges makes the publisher also write every rule change to
+// topic. The events feed mixes rule changes with ticks, which the engine
+// needs for their order; a reader that only follows rules, such as the
+// stream ingest, reads this topic and never sees a tick.
+func (p *Publisher) MirrorRuleChanges(topic string) *Publisher {
+	p.rules = topic
+	return p
+}
+
 // Publish writes the envelopes and returns once the broker has acknowledged
 // all of them.
 func (p *Publisher) Publish(ctx context.Context, envelopes ...Envelope) error {
-	records := make([]*kgo.Record, 0, len(envelopes))
-	for _, e := range envelopes {
-		key, err := e.key()
-		if err != nil {
-			return err
-		}
-		value, err := json.Marshal(e)
-		if err != nil {
-			return fmt.Errorf("event: encode: %w", err)
-		}
-		records = append(records, &kgo.Record{Key: []byte(key), Value: value})
+	records, err := p.records(envelopes)
+	if err != nil {
+		return err
 	}
 	if err := p.client.ProduceSync(ctx, records...).FirstErr(); err != nil {
 		return fmt.Errorf("event: publish: %w", err)
 	}
 	return nil
+}
+
+// records encodes the envelopes for the events feed, each rule change
+// followed by its copy for the rules topic. Both use the symbol's key, so a
+// symbol's changes keep their order in either topic.
+func (p *Publisher) records(envelopes []Envelope) ([]*kgo.Record, error) {
+	records := make([]*kgo.Record, 0, len(envelopes))
+	for _, e := range envelopes {
+		key, err := e.key()
+		if err != nil {
+			return nil, err
+		}
+		value, err := json.Marshal(e)
+		if err != nil {
+			return nil, fmt.Errorf("event: encode: %w", err)
+		}
+		records = append(records, &kgo.Record{Key: []byte(key), Value: value})
+		if e.Rule != nil && p.rules != "" {
+			records = append(records, &kgo.Record{Topic: p.rules, Key: []byte(key), Value: value})
+		}
+	}
+	return records, nil
 }
 
 // Send queues the envelope and returns at once; failed is called if the

@@ -34,7 +34,7 @@ func newWSIngestCommand() *cobra.Command {
 			}
 			defer pool.Close()
 
-			producer, err := kafka.NewProducer(cfg.KafkaBrokers, cfg.TicksTopic)
+			producer, err := kafka.NewProducer(cfg.KafkaBrokers, cfg.EventsTopic)
 			if err != nil {
 				return err
 			}

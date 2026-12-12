@@ -31,7 +31,7 @@ type Committer interface {
 	Commit(ctx context.Context, topic string, fx *engine.Effects, next map[int32]int64) error
 }
 
-// Consumer reads the ticks topic, evaluates each fetched batch and commits
+// Consumer reads the events topic, evaluates each fetched batch and commits
 // its effects and offsets together.
 type Consumer struct {
 	client    *kgo.Client

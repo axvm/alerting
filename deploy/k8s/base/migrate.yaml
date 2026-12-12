@@ -1,4 +1,4 @@
-# One-shot: Postgres migrations + the ticks topic. parallelism/completions 1
+# One-shot: Postgres migrations + the Kafka topics. parallelism/completions 1
 # and one Job object mean two migrations never run at once. A Job's pod
 # template is immutable: to roll a new image, delete the Job and re-apply
 # (kind-up.sh does this).

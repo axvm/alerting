@@ -45,12 +45,12 @@ func newAPICommand() *cobra.Command {
 			}
 			defer pool.Close()
 
-			producer, err := kafka.NewProducer(cfg.KafkaBrokers, cfg.TicksTopic)
+			producer, err := kafka.NewProducer(cfg.KafkaBrokers, cfg.EventsTopic)
 			if err != nil {
 				return err
 			}
 			defer producer.Close()
-			publisher := event.NewPublisher(producer)
+			publisher := event.NewPublisher(producer).MirrorRuleChanges(cfg.RulesTopic)
 
 			if cfg.EvalToken == "" {
 				log.Warn("EVAL_TOKEN is not set: POST /eval/ticks refuses every request")

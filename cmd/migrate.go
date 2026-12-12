@@ -30,11 +30,13 @@ func newMigrateCommand() *cobra.Command {
 			}
 			log.Info("migrations applied", "count", len(applied), "versions", applied)
 
-			created, err := kafka.EnsureTopic(ctx, cfg.KafkaBrokers, cfg.TicksTopic, cfg.TicksPartitions)
-			if err != nil {
-				return err
+			for _, topic := range []string{cfg.EventsTopic, cfg.RulesTopic} {
+				created, err := kafka.EnsureTopic(ctx, cfg.KafkaBrokers, topic, cfg.EventsPartitions)
+				if err != nil {
+					return err
+				}
+				log.Info("topic ready", "topic", topic, "partitions", cfg.EventsPartitions, "created", created)
 			}
-			log.Info("topic ready", "topic", cfg.TicksTopic, "partitions", cfg.TicksPartitions, "created", created)
 			return nil
 		},
 	}

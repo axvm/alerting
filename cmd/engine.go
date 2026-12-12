@@ -43,9 +43,9 @@ func newEngineCommand() *cobra.Command {
 			// Of several engines each owns a share of the partitions, and
 			// with them the symbols whose records land there.
 			shard := kafka.Shard{Index: cfg.EngineShard, Count: cfg.EngineShards}
-			partitions := shard.Partitions(cfg.TicksPartitions)
+			partitions := shard.Partitions(cfg.EventsPartitions)
 			owns := func(symbol string) bool {
-				return shard.Owns(kafka.PartitionOf(event.PartitionKey(symbol), cfg.TicksPartitions))
+				return shard.Owns(kafka.PartitionOf(event.PartitionKey(symbol), cfg.EventsPartitions))
 			}
 
 			// State and offsets were committed together, so reading both
@@ -59,12 +59,12 @@ func newEngineCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			next, err := store.LoadOffsets(ctx, cfg.TicksTopic)
+			next, err := store.LoadOffsets(ctx, cfg.EventsTopic)
 			if err != nil {
 				return err
 			}
 
-			consumer, err := kafka.NewPartitionConsumer(cfg.KafkaBrokers, cfg.TicksTopic, partitions, next)
+			consumer, err := kafka.NewPartitionConsumer(cfg.KafkaBrokers, cfg.EventsTopic, partitions, next)
 			if err != nil {
 				return err
 			}
@@ -91,10 +91,10 @@ func newEngineCommand() *cobra.Command {
 				log.Warn("TWELVEDATA_API_KEY is not set: stream indicators start without market history")
 			}
 
-			log.Info("engine consuming", "topic", cfg.TicksTopic, "shard", shard.Index, "shards", shard.Count,
+			log.Info("engine consuming", "topic", cfg.EventsTopic, "shard", shard.Index, "shards", shard.Count,
 				"partitions", partitions, "rules", len(rules), "symbols", len(symbols))
 			evaluator := service.New(rules, symbols, log, service.Options{Warm: history != nil})
-			return worker.NewConsumer(consumer, evaluator, store, history, cfg.TicksTopic, log).Run(ctx)
+			return worker.NewConsumer(consumer, evaluator, store, history, cfg.EventsTopic, log).Run(ctx)
 		},
 	}
 }

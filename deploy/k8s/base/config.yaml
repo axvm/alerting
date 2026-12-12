@@ -10,8 +10,9 @@ data:
   # database should take DATABASE_URL from a Secret instead.
   DATABASE_URL: postgres://alertengine:alertengine@postgres:5432/alertengine?sslmode=disable
   KAFKA_BROKERS: redpanda:9092
-  TICKS_TOPIC: ticks
-  TICKS_PARTITIONS: "12"
+  EVENTS_TOPIC: events
+  RULES_TOPIC: rule-changes
+  EVENTS_PARTITIONS: "12"
   # How many engines share the topic. Must equal the replicas of the engine
   # StatefulSet.
   ENGINE_SHARDS: "3"

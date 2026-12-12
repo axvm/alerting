@@ -47,7 +47,7 @@ One binary, five run modes (`alertengine <mode>`), Postgres and Kafka
 
 ```
 Twelve Data WS ──> ws-ingest ──┐
-POST /eval/ticks ──> api ──────┼──> Kafka topic "ticks" ──> engine ──> Postgres
+POST /eval/ticks ──> api ──────┼──> Kafka topic "events" ─> engine ──> Postgres
 rules API ─────────> api ──────┘    (12 partitions, keyed            (rule state, alerts,
                                      by symbol)                       offsets, one transaction)
 Twelve Data REST <── daily ──> Postgres (daily candles, fundamentals, news, credits)
@@ -60,7 +60,7 @@ Twelve Data REST <── daily ──> Postgres (daily candles, fundamentals, ne
   as one process or as several shards.
 - `daily`: keeps daily candles, fundamentals and news fresh, evaluates daily
   and news rules.
-- `migrate`: schema and topic, run once before the others.
+- `migrate`: schema and topics, run once before the others.
 
 Code is laid out by domain: `app/<domain>/{controller,service,repository,worker}`,
 `main.go` has no logic, run modes are cobra commands in `cmd/`.
@@ -75,6 +75,12 @@ reads, and the list of rules attached to it. A tick is one map lookup and a
 walk over that symbol's rules only; rules on other symbols are never touched.
 An indicator is computed once per symbol and shared by every rule that reads
 it, and is dropped when its last reader goes.
+
+That topic, `events`, is the feed of everything that happens to a symbol,
+and the engine is its processor. The API also writes a copy of every rule
+change to a second topic, `rule-changes`, for readers that follow rules
+without wanting the ticks. Nothing reads it yet: `ws-ingest` still learns
+its symbols from Postgres.
 
 Daily and news rules never reach the tick path: the `daily` worker picks them
 from Postgres.

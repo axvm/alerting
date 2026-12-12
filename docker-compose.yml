@@ -10,8 +10,8 @@ x-app: &app
   environment: &app-env
     DATABASE_URL: postgres://alertengine:alertengine@postgres:5432/alertengine?sslmode=disable
     KAFKA_BROKERS: redpanda:9092
-    TICKS_TOPIC: ticks
-    TICKS_PARTITIONS: "12"
+    EVENTS_TOPIC: events
+    EVENTS_PARTITIONS: "12"
     # Local default; .env on the server overrides it with the organisers' token.
     EVAL_TOKEN: ${EVAL_TOKEN:-dev-token}
     TWELVEDATA_API_KEY: ${TWELVEDATA_API_KEY:-}

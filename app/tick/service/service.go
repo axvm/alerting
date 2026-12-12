@@ -30,7 +30,7 @@ func invalid(format string, args ...any) *ValidationError {
 	return &ValidationError{Reason: fmt.Sprintf(format, args...)}
 }
 
-// Publisher writes a message to the ticks topic.
+// Publisher writes a message to the events topic.
 type Publisher interface {
 	Publish(ctx context.Context, envelopes ...event.Envelope) error
 }

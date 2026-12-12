@@ -11,11 +11,15 @@ import (
 
 // Config holds the settings shared by every run mode.
 type Config struct {
-	HTTPAddr        string
-	DatabaseURL     string
-	KafkaBrokers    []string
-	TicksTopic      string
-	TicksPartitions int32
+	HTTPAddr     string
+	DatabaseURL  string
+	KafkaBrokers []string
+	// EventsTopic is the feed the engine processes: every tick and every
+	// rule change of a symbol, in one order. RulesTopic carries a copy of
+	// the rule changes alone, for readers that do not want the ticks.
+	EventsTopic      string
+	RulesTopic       string
+	EventsPartitions int32
 	// EvalToken is the bearer token of the eval ticks endpoint. Empty means
 	// the endpoint refuses every request.
 	EvalToken string
@@ -23,7 +27,7 @@ type Config struct {
 	TwelveDataAPIKey string
 	TwelveDataWSURL  string
 	TwelveDataAPIURL string
-	// EngineShards is how many engines share the ticks topic, and
+	// EngineShards is how many engines share the events topic, and
 	// EngineShard is which of them this process is, counted from zero.
 	EngineShards int32
 	EngineShard  int32
@@ -50,7 +54,8 @@ func load(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		HTTPAddr:    get("HTTP_ADDR", ":8080"),
 		DatabaseURL: get("DATABASE_URL", "postgres://alertengine:alertengine@localhost:55432/alertengine?sslmode=disable"),
-		TicksTopic:  get("TICKS_TOPIC", "ticks"),
+		EventsTopic: get("EVENTS_TOPIC", "events"),
+		RulesTopic:  get("RULES_TOPIC", "rule-changes"),
 		EvalToken:   get("EVAL_TOKEN", ""),
 
 		TwelveDataAPIKey: get("TWELVEDATA_API_KEY", ""),
@@ -69,15 +74,15 @@ func load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("KAFKA_BROKERS: no brokers given")
 	}
 
-	partitions, err := strconv.ParseInt(get("TICKS_PARTITIONS", "12"), 10, 32)
+	partitions, err := strconv.ParseInt(get("EVENTS_PARTITIONS", "12"), 10, 32)
 	if err != nil || partitions < 1 {
-		return Config{}, fmt.Errorf("TICKS_PARTITIONS: want a positive integer, got %q", getenv("TICKS_PARTITIONS"))
+		return Config{}, fmt.Errorf("EVENTS_PARTITIONS: want a positive integer, got %q", getenv("EVENTS_PARTITIONS"))
 	}
-	cfg.TicksPartitions = int32(partitions)
+	cfg.EventsPartitions = int32(partitions)
 
 	shards, err := strconv.ParseInt(get("ENGINE_SHARDS", "1"), 10, 32)
 	if err != nil || shards < 1 || shards > partitions {
-		return Config{}, fmt.Errorf("ENGINE_SHARDS: want an integer from 1 to TICKS_PARTITIONS (%d), got %q", partitions, getenv("ENGINE_SHARDS"))
+		return Config{}, fmt.Errorf("ENGINE_SHARDS: want an integer from 1 to EVENTS_PARTITIONS (%d), got %q", partitions, getenv("ENGINE_SHARDS"))
 	}
 	// In a StatefulSet the pod name ends in the pod's ordinal, engine-2,
 	// which serves as the shard number unless one is given.

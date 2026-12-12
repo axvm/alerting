@@ -31,7 +31,7 @@ type Symbols interface {
 	StreamSymbols(ctx context.Context) ([]string, error)
 }
 
-// Sender queues a message for the ticks topic without waiting for the broker.
+// Sender queues a message for the events topic without waiting for the broker.
 type Sender interface {
 	Send(ctx context.Context, e event.Envelope, failed func(error))
 }

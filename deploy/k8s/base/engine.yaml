@@ -1,4 +1,4 @@
-# Each engine owns a share of the ticks topic's partitions: of ENGINE_SHARDS
+# Each engine owns a share of the events topic's partitions: of ENGINE_SHARDS
 # engines, pod engine-<i> takes the partitions whose number leaves i when
 # divided by ENGINE_SHARDS. The shard number comes from the pod's ordinal,
 # so this is a StatefulSet, and replicas must equal ENGINE_SHARDS in the
