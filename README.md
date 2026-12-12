@@ -12,7 +12,7 @@ task as given is in [`TASK.md`](TASK.md); the public checks are in
 | 2. Stream | done | public evals `stream` 9/9 on the live stream |
 | 3. Restart | done | public evals `restart` 3/3 after `kill -9` of engine, API and ingest |
 | 4. Indicators on the stream | done | live RSI(14, 1min) within 0.02% of the API's; `sma`, `ema`, `rsi`, `roc`, `macd`, `bbands` |
-| 5. Stream at scale | done | 5,100 rules of 300 users: 84,000 ticks/s end to end; 6,000 live alerts at p99 156 ms |
+| 5. Stream at scale | done | 5,100 rules of 300 users: 84,000 ticks/s end to end; 6,000 live alerts at p99 156 ms; engine runs as N shards |
 | 6. Fundamentals | done | public evals `fundamentals` 3/3 |
 | 7. Instruments under load | done | one call per symbol and endpoint a day, shared credit meter, waits out `429` |
 | 8. News and earnings | done | earnings through `field`; `{"news": {}}` rules fire once per news item |
@@ -56,7 +56,8 @@ Twelve Data REST <── daily ──> Postgres (daily candles, fundamentals, ne
 - `api`: rules CRUD, alerts, backtest, `/eval/ticks`, the UI. Stateless.
 - `ws-ingest`: one WebSocket to Twelve Data, subscribed to exactly the
   symbols stream rules need (reconciled against Postgres every 2 s).
-- `engine`: consumes ticks and rule changes, evaluates, writes alerts.
+- `engine`: consumes ticks and rule changes, evaluates, writes alerts. Runs
+  as one process or as several shards.
 - `daily`: keeps daily candles, fundamentals and news fresh, evaluates daily
   and news rules.
 - `migrate`: schema and topic, run once before the others.
@@ -131,6 +132,27 @@ one budget of 610 credits a minute:
 - A symbol the market does not know is remembered for the day instead of
   being asked for again.
 
+### How the engine scales
+
+Engines are shards of the topic. Of `ENGINE_SHARDS` engines, engine `i`
+consumes the partitions whose number leaves `i` when divided by the count,
+and on start loads only the state of the symbols that live there; the
+producer and the engine share one partitioner, so they cannot disagree. In
+Kubernetes the engine is a StatefulSet and the shard number is the pod's
+ordinal (`engine-0`, `engine-1`, ...). No consumer group is involved: a
+killed engine resumes its own partitions from the offsets in Postgres at
+once, and the others never notice.
+
+Checked on kind with three engines: public evals pass, the load script's
+11,700 alerts arrive with no duplicates, `kill -9` of one engine leaves the
+other two working and the restart check passes. If two engines ever read the
+same partition by misconfiguration, they do the work twice but cannot create
+a second alert: the firing is a conditional write.
+
+The API is stateless and runs as many replicas as needed. `ws-ingest` and
+`daily` are single processes: the stream allows few connections, and the
+daily work is bounded by API credits, not CPU.
+
 ## Behaviour worth knowing
 
 - **Tick time.** The live stream stamps every price with the start of its
@@ -161,8 +183,11 @@ one budget of 610 credits a minute:
 
 ## Limits
 
-- The engine is a single process (one replica). Partitions make it possible
-  to split, but nothing assigns them between several engines today.
+- All `EVAL:` symbols share one partition, so that a request touching
+  several of them is applied as a whole; one engine carries all of them.
+- A single hot symbol is not split: all its rules live in one engine.
+- Changing the number of engines means restarting all of them (scale to 0
+  first). Postgres stays the one place every engine writes to.
 - Fundamentals for thousands of symbols take long by arithmetic: `statistics`
   costs 50 credits, so 610 credits a minute is 12 symbols a minute.
 - News is polled once a minute per symbol, so a news alert is up to about a
