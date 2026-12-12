@@ -4,7 +4,6 @@ package worker
 import (
 	"context"
 	"log/slog"
-	"sort"
 	"sync"
 	"time"
 
@@ -23,7 +22,7 @@ const (
 	// rules are evaluated on what is already there while the rest loads.
 	symbolsPerCycle = 500
 	// fundamentalsPerCycle bounds one cycle's fundamentals calls likewise.
-	fundamentalsPerCycle = 50
+	fundamentalsPerCycle = 250
 	// newsEvery is how often a symbol's news is fetched: one credit each.
 	newsEvery = time.Minute
 	// newsWindow is how far back an unfired news item is still fired. It
@@ -153,8 +152,9 @@ func (w *Worker) refreshCandles(ctx context.Context, today time.Time) error {
 	return nil
 }
 
-// refreshFundamentals fetches what daily rules read and is not fresh, the
-// cheapest endpoints first so that most rules are served soonest.
+// refreshFundamentals fetches what daily rules read and is not fresh, a
+// bounded number of calls a cycle. Every call costs the same, so they go in
+// the order of the rules.
 func (w *Worker) refreshFundamentals(ctx context.Context, today time.Time) error {
 	rules, err := w.store.DailyRules(ctx)
 	if err != nil {
@@ -185,9 +185,6 @@ func (w *Worker) refreshFundamentals(ctx context.Context, today time.Time) error
 			}
 		}
 	}
-	sort.SliceStable(calls, func(i, j int) bool {
-		return market.FundamentalCost(calls[i].endpoint) < market.FundamentalCost(calls[j].endpoint)
-	})
 	if len(calls) > w.fundamentals {
 		calls = calls[:w.fundamentals]
 	}

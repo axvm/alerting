@@ -260,7 +260,7 @@ func TestRuleThatDoesNotFireStillMovesOn(t *testing.T) {
 	}
 }
 
-func TestFundamentalsAreFetchedOncePerSymbolAndEndpointCheapestFirst(t *testing.T) {
+func TestFundamentalsAreFetchedOncePerSymbolAndEndpoint(t *testing.T) {
 	w := newWorld()
 	w.candles["AAPL"] = []market.Candle{day(10, 9), day(11, 12)}
 	w.candles["MSFT"] = []market.Candle{day(10, 9), day(11, 12)}
@@ -272,25 +272,24 @@ func TestFundamentalsAreFetchedOncePerSymbolAndEndpointCheapestFirst(t *testing.
 	w.addRule("r2", gated, "AAPL", "MSFT")
 	w.addRule("r3", gated, "MSFT")
 	worker := newWorker(w)
-	// Room for two calls a cycle: the two 20-credit earnings calls go
-	// before the 50-credit statistics call, which waits for the next cycle.
+	// Room for two calls a cycle: the third waits for the next one.
 	worker.fundamentals = 2
 
 	if err := worker.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	first := append([]string(nil), w.fundamentalFetches...)
-	sort.Strings(first)
-	if len(first) != 2 || first[0] != "earnings AAPL" || first[1] != "earnings MSFT" {
-		t.Fatalf("first cycle fetched %v, want the two earnings calls", first)
+	if len(w.fundamentalFetches) != 2 {
+		t.Fatalf("first cycle fetched %v, want two calls", w.fundamentalFetches)
 	}
 	for range 2 {
 		if err := worker.Cycle(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(w.fundamentalFetches) != 3 || w.fundamentalFetches[2] != "statistics AAPL" {
-		t.Fatalf("fetches = %v, want statistics once, after the earnings calls, and nothing twice", w.fundamentalFetches)
+	all := append([]string(nil), w.fundamentalFetches...)
+	sort.Strings(all)
+	if len(all) != 3 || all[0] != "earnings AAPL" || all[1] != "earnings MSFT" || all[2] != "statistics AAPL" {
+		t.Fatalf("fetches = %v, want each symbol and endpoint once", all)
 	}
 	// Only MSFT has a surprise below 5; AAPL has no value, so it is false.
 	fired := w.firings()

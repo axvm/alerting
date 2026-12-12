@@ -118,9 +118,9 @@ Every REST call goes through one client and one meter. The meter is a row
 per minute in Postgres (`api_credits`), so `api`, `engine` and `daily` share
 one budget of 610 credits a minute:
 
-- A call takes its endpoint's price before it is sent (`time_series` 1,
-  `earnings` 20, `statistics` 50, statements 100, `press_releases` 1). If the
-  minute has too little left, the caller waits for the next minute.
+- A call takes one credit before it is sent: on the hackathon key every
+  endpoint costs one, fundamentals included. If the minute has none left,
+  the caller waits for the next minute.
 - Background refreshes leave 100 credits a minute for calls a user is
   waiting on (a backtest, a new stream indicator's history).
 - On `429` the minute is marked spent for every process and the call is made
@@ -188,7 +188,7 @@ daily work is bounded by API credits, not CPU.
 - A single hot symbol is not split: all its rules live in one engine.
 - Changing the number of engines means restarting all of them (scale to 0
   first). Postgres stays the one place every engine writes to.
-- Fundamentals for thousands of symbols take long by arithmetic: `statistics`
-  costs 50 credits, so 610 credits a minute is 12 symbols a minute.
+- Fundamentals are refreshed at up to about 500 calls a minute, so several
+  thousand symbol-endpoint pairs take several minutes after midnight UTC.
 - News is polled once a minute per symbol, so a news alert is up to about a
   minute and a half late.

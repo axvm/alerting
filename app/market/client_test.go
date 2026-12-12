@@ -173,8 +173,17 @@ func TestFundamentalsCostTheirEndpointsCredits(t *testing.T) {
 	if string(body) != `{"meta":{"symbol":"AAPL"},"earnings":[{"eps_actual":2.1}],"status":"ok"}` {
 		t.Fatalf("body = %s", body)
 	}
-	if m.credits != 20 || m.acquired[0] != Background {
-		t.Fatalf("an /earnings call took %d credits, want 20", m.credits)
+	if m.credits != 1 || m.acquired[0] != Background {
+		t.Fatalf("an /earnings call took %d credits, want 1", m.credits)
+	}
+}
+
+// The task prices every call at one credit, fundamentals included.
+func TestEveryFundamentalsEndpointCostsOneCredit(t *testing.T) {
+	for _, endpoint := range FundamentalEndpoints() {
+		if cost := FundamentalCost(endpoint); cost != 1 {
+			t.Errorf("%s costs %d credits, want 1", endpoint, cost)
+		}
 	}
 }
 

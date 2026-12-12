@@ -8,17 +8,19 @@ import (
 )
 
 // fundamentalCosts lists the fundamentals endpoints rules may read through
-// the field operand, with what one call per symbol costs in credits. A new
-// endpoint is added here and nowhere else.
+// the field operand, with what one call per symbol costs in credits. On the
+// hackathon key every call to any endpoint costs one credit (TASK.md); the
+// public price list charges 10 to 100 for these. A new endpoint is added
+// here and nowhere else.
 var fundamentalCosts = map[string]int{
-	"profile":          10,
-	"dividends":        20,
-	"splits":           20,
-	"earnings":         20,
-	"statistics":       50,
-	"income_statement": 100,
-	"balance_sheet":    100,
-	"cash_flow":        100,
+	"profile":          1,
+	"dividends":        1,
+	"splits":           1,
+	"earnings":         1,
+	"statistics":       1,
+	"income_statement": 1,
+	"balance_sheet":    1,
+	"cash_flow":        1,
 }
 
 // FundamentalEndpoints returns the supported fundamentals endpoints, sorted.
