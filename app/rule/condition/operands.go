@@ -173,9 +173,23 @@ func (f Field) Value(s Snapshot) (float64, bool) { return s.Lookup(f.key) }
 
 // Resolve follows the path through the endpoint's decoded response. It
 // reports false when the path does not lead to a number.
+//
+// A response wraps its data in a key named after the endpoint, next to
+// "meta". The path may start at the top of the response, as in
+// earnings.earnings.0.surprise_prc, or inside that key, as in
+// statistics.valuations_metrics.trailing_pe: both are tried.
 func (f Field) Resolve(response any) (float64, bool) {
-	at := response
-	for _, step := range f.Path {
+	if value, ok := follow(response, f.Path); ok {
+		return value, true
+	}
+	if top, ok := response.(map[string]any); ok {
+		return follow(top[f.Endpoint], f.Path)
+	}
+	return 0, false
+}
+
+func follow(at any, path []string) (float64, bool) {
+	for _, step := range path {
 		switch node := at.(type) {
 		case map[string]any:
 			next, ok := node[step]

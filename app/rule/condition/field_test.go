@@ -121,3 +121,31 @@ func TestNewsRule(t *testing.T) {
 		}
 	}
 }
+
+// The task writes paths both from the top of the response and from inside
+// the key named after the endpoint.
+func TestFieldPathMayStartInsideTheEndpointsKey(t *testing.T) {
+	var response any
+	raw := `{"meta":{"symbol":"AAPL"},"statistics":{"valuations_metrics":{"trailing_pe":38.02}},
+		"income_statement":[{"sales":100},{"sales":90}]}`
+	if err := json.Unmarshal([]byte(raw), &response); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]float64{
+		"statistics.valuations_metrics.trailing_pe":            38.02,
+		"statistics.statistics.valuations_metrics.trailing_pe": 38.02,
+		"income_statement.income_statement.1.sales":            90,
+		"income_statement.1.sales":                             90,
+	}
+	for path, want := range found {
+		if got, ok := field(t, path).Resolve(response); !ok || got != want {
+			t.Errorf("%s = %v (ok %v), want %v", path, got, ok, want)
+		}
+	}
+	if got, ok := field(t, "statistics.valuations_metrics.nothing").Resolve(response); ok {
+		t.Errorf("a missing key resolved to %v", got)
+	}
+	if got, ok := field(t, "earnings.earnings.0.surprise_prc").Resolve(response); ok {
+		t.Errorf("an endpoint absent from the response resolved to %v", got)
+	}
+}
