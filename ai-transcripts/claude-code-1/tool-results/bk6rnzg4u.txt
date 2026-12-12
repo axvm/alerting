@@ -1,0 +1,1074 @@
+// Package service validates rules and keeps the store and the engine in step.
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"alertengine/app/event"
+	"alertengine/app/rule"
+	"alertengine/app/rule/condition"
+)
+
+const (
+	maxSymbols = 100
+	maxNameLen = 200
+)
+
+// ErrNotFound means the user has no rule with the given id.
+var ErrNotFound = errors.New("rule not found")
+
+// ValidationError is a rule the caller must fix; Reason says how.
+type ValidationError struct {
+	Reason string
+}
+
+func (e *ValidationError) Error() string { return e.Reason }
+
+func invalid(format string, args ...any) *ValidationError {
+	return &ValidationError{Reason: fmt.Sprintf(format, args...)}
+}
+
+// Store is the persistence the service needs.
+type Store interface {
+	Create(ctx context.Context, rl rule.Rule) error
+	List(ctx context.Context, userID string) ([]rule.Rule, error)
+	Delete(ctx context.Context, userID, ruleID string) (symbols []string, found bool, err error)
+}
+
+// Publisher tells the engine about rule changes.
+type Publisher interface {
+	Publish(ctx context.Context, envelopes ...event.Envelope) error
+}
+
+// Service creates, lists and deletes rules.
+type Service struct {
+	store     Store
+	publisher Publisher
+	log       *slog.Logger
+}
+
+// New returns a rule service.
+func New(store Store, publisher Publisher, log *slog.Logger) *Service {
+	return &Service{store: store, publisher: publisher, log: log}
+}
+
+// Create validates body, stores the rule and announces it to the engine. It
+// returns once the engine is guaranteed to see the rule before any tick
+// published afterwards. A rule the caller must fix is a *ValidationError.
+func (s *Service) Create(ctx context.Context, userID string, body []byte) (rule.Rule, error) {
+	rl, err := Parse(body)
+	if err != nil {
+		return rule.Rule{}, err
+	}
+	rl.UserID = userID
+	if rl.ID, err = newID("r_"); err != nil {
+		return rule.Rule{}, err
+	}
+
+	if err := s.store.Create(ctx, rl); err != nil {
+		return rule.Rule{}, err
+	}
+
+	// A daily rule is not evaluated on ticks: the daily worker finds it in
+	// the store, so there is nothing to announce.
+	if !rl.Stream {
+		return rl, nil
+	}
+
+	added := make([]event.Envelope, 0, len(rl.Symbols))
+	for _, symbol := range rl.Symbols {
+		added = append(added, event.Envelope{Type: event.TypeRuleAdded, Rule: &event.Rule{
+			RuleID: rl.ID, UserID: rl.UserID, Symbol: symbol, Condition: rl.Condition,
+		}})
+	}
+	if err := s.publisher.Publish(ctx, added...); err != nil {
+		// The engine may never hear of the rule, so do not keep one that
+		// would silently not fire.
+		if _, _, deleteErr := s.store.Delete(context.WithoutCancel(ctx), userID, rl.ID); deleteErr != nil {
+			s.log.Error("rule stored but not announced, and removing it failed", "rule_id", rl.ID, "error", deleteErr)
+		}
+		return rule.Rule{}, err
+	}
+	return rl, nil
+}
+
+// List returns the user's rules.
+func (s *Service) List(ctx context.Context, userID string) ([]rule.Rule, error) {
+	return s.store.List(ctx, userID)
+}
+
+// Delete removes the user's rule. It returns ErrNotFound when there is none.
+func (s *Service) Delete(ctx context.Context, userID, ruleID string) error {
+	symbols, found, err := s.store.Delete(ctx, userID, ruleID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrNotFound
+	}
+
+	removed := make([]event.Envelope, 0, len(symbols))
+	for _, symbol := range symbols {
+		removed = append(removed, event.Envelope{Type: event.TypeRuleRemoved, Rule: &event.Rule{RuleID: ruleID, Symbol: symbol}})
+	}
+	if err := s.publisher.Publish(ctx, removed...); err != nil {
+		// The rule's state rows are gone, so the engine cannot record a
+		// firing for it; it only keeps evaluating it until it restarts.
+		s.log.Error("rule deleted but the engine was not told", "rule_id", ruleID, "error", err)
+	}
+	return nil
+}
+
+// Parse validates a rule body and returns the rule without ids.
+func Parse(body []byte) (rule.Rule, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return rule.Rule{}, invalid("body is not valid JSON: %v", err)
+	}
+	if fields == nil {
+		return rule.Rule{}, invalid("body must be a JSON object with name, symbols and condition")
+	}
+
+	var rl rule.Rule
+	if raw, ok := fields["name"]; ok {
+		if err := json.Unmarshal(raw, &rl.Name); err != nil {
+			return rule.Rule{}, invalid("name: must be a string")
+		}
+		if len(rl.Name) > maxNameLen {
+			return rule.Rule{}, invalid("name: longer than %d bytes", maxNameLen)
+		}
+	}
+
+	symbols, err := parseSymbols(fields["symbols"])
+	if err != nil {
+		return rule.Rule{}, err
+	}
+	rl.Symbols = symbols
+
+	raw, ok := fields["condition"]
+	if !ok {
+		return rule.Rule{}, invalid("condition: required")
+	}
+	parsed, err := condition.Parse(raw)
+	if err != nil {
+		return rule.Rule{}, invalid("%s", err.Error())
+	}
+	rl.Stream = !parsed.Daily()
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return rule.Rule{}, invalid("condition: %v", err)
+	}
+	rl.Condition = compact.Bytes()
+	return rl, nil
+}
+
+func parseSymbols(raw json.RawMessage) ([]string, error) {
+	var list []json.RawMessage
+	if raw == nil || json.Unmarshal(raw, &list) != nil || len(list) == 0 {
+		return nil, invalid(`symbols: required, a non-empty array of symbols such as ["EUR/USD"]`)
+	}
+	if len(list) > maxSymbols {
+		return nil, invalid("symbols: more than %d symbols in one rule", maxSymbols)
+	}
+
+	symbols := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for i, item := range list {
+		var symbol string
+		if err := json.Unmarshal(item, &symbol); err != nil {
+			return nil, invalid("symbols[%d]: must be a string", i)
+		}
+		symbol = strings.ToUpper(strings.TrimSpace(symbol))
+		if symbol == "" {
+			return nil, invalid("symbols[%d]: must not be empty", i)
+		}
+		if !seen[symbol] {
+			seen[symbol] = true
+			symbols = append(symbols, symbol)
+		}
+	}
+	return symbols, nil
+}
+
+func newID(prefix string) (string, error) {
+	buf := make([]byte, 10)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate id: %w", err)
+	}
+	return prefix + hex.EncodeToString(buf), nil
+}
+// Package service takes eval ticks from the API to the engine and back.
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"alertengine/app/event"
+)
+
+// ErrNotConfirmed means the engine did not report on the ticks in time. They
+// may still be applied later.
+var ErrNotConfirmed = errors.New("the engine did not confirm the ticks in time; they may still be applied")
+
+// ValidationError is a request the caller must fix; Reason says how.
+type ValidationError struct {
+	Reason string
+}
+
+func (e *ValidationError) Error() string { return e.Reason }
+
+func invalid(format string, args ...any) *ValidationError {
+	return &ValidationError{Reason: fmt.Sprintf(format, args...)}
+}
+
+// Publisher writes a message to the events topic.
+type Publisher interface {
+	Publish(ctx context.Context, envelopes ...event.Envelope) error
+}
+
+// Results reads what the engine recorded for a batch.
+type Results interface {
+	Result(ctx context.Context, batchID string) (accepted int, rejection string, found bool, err error)
+}
+
+// Service submits eval ticks. They travel the same topic as live ticks and
+// are applied by the same engine code; the only difference is that the
+// caller waits for the outcome.
+type Service struct {
+	publisher Publisher
+	results   Results
+	wait      time.Duration
+	poll      time.Duration
+}
+
+// New returns a service that waits up to wait for the engine's answer.
+func New(publisher Publisher, results Results, wait time.Duration) *Service {
+	return &Service{publisher: publisher, results: results, wait: wait, poll: 2 * time.Millisecond}
+}
+
+// Submit validates body, publishes its ticks as one batch and returns how
+// many were applied once the engine has checked them against every rule and
+// saved the alerts. A request the caller must fix, including one the engine
+// refuses because a tick goes back in time, is a *ValidationError and
+// applies no tick.
+func (s *Service) Submit(ctx context.Context, body []byte) (int, error) {
+	ticks, err := Parse(body)
+	if err != nil {
+		return 0, err
+	}
+	if len(ticks) == 0 {
+		return 0, nil
+	}
+
+	batchID, err := newBatchID()
+	if err != nil {
+		return 0, err
+	}
+	if err := s.publisher.Publish(ctx, event.Envelope{Type: event.TypeTicks, BatchID: batchID, Ticks: ticks}); err != nil {
+		return 0, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, s.wait)
+	defer cancel()
+	ticker := time.NewTicker(s.poll)
+	defer ticker.Stop()
+	for {
+		accepted, rejection, found, err := s.results.Result(ctx, batchID)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return 0, ErrNotConfirmed
+		case err != nil:
+			return 0, err
+		case found && rejection != "":
+			return 0, invalid("%s", rejection)
+		case found:
+			return accepted, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ErrNotConfirmed
+		case <-ticker.C:
+		}
+	}
+}
+
+// Parse validates an eval ticks body: {"ticks": [{"symbol", "price",
+// "timestamp"}]}. Order is not checked here: only the engine knows a
+// symbol's previous tick.
+func Parse(body []byte) ([]event.Tick, error) {
+	var request struct {
+		Ticks *[]struct {
+			Symbol    *string  `json:"symbol"`
+			Price     *float64 `json:"price"`
+			Timestamp *string  `json:"timestamp"`
+		} `json:"ticks"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil, invalid("body is not a valid ticks request: %v", err)
+	}
+	if request.Ticks == nil {
+		return nil, invalid(`ticks: required, an array of {"symbol", "price", "timestamp"}`)
+	}
+	if len(*request.Ticks) > event.MaxTicksPerMessage {
+		return nil, invalid("ticks: more than %d ticks in one request", event.MaxTicksPerMessage)
+	}
+
+	ticks := make([]event.Tick, 0, len(*request.Ticks))
+	for i, raw := range *request.Ticks {
+		switch {
+		case raw.Symbol == nil || *raw.Symbol == "":
+			return nil, invalid("ticks[%d].symbol: required", i)
+		case !strings.HasPrefix(*raw.Symbol, event.EvalPrefix):
+			return nil, invalid("ticks[%d].symbol: %q does not start with %s; this endpoint only feeds %s symbols", i, *raw.Symbol, event.EvalPrefix, event.EvalPrefix)
+		case raw.Price == nil:
+			return nil, invalid("ticks[%d].price: required, a number", i)
+		case math.IsNaN(*raw.Price) || math.IsInf(*raw.Price, 0):
+			return nil, invalid("ticks[%d].price: must be a finite number", i)
+		case raw.Timestamp == nil:
+			return nil, invalid("ticks[%d].timestamp: required, an RFC 3339 time", i)
+		}
+		timestamp, err := time.Parse(time.RFC3339Nano, *raw.Timestamp)
+		if err != nil {
+			return nil, invalid("ticks[%d].timestamp: %q is not an RFC 3339 time such as 2026-12-12T15:00:00.120Z", i, *raw.Timestamp)
+		}
+		ticks = append(ticks, event.Tick{Symbol: *raw.Symbol, Price: *raw.Price, Timestamp: timestamp.UTC()})
+	}
+	return ticks, nil
+}
+
+func newBatchID() (string, error) {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate batch id: %w", err)
+	}
+	return "b_" + hex.EncodeToString(buf), nil
+}
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"alertengine/app/market"
+	"alertengine/app/rule"
+	"alertengine/app/rule/condition"
+)
+
+const (
+	// historySize is how many daily candles one call fetches. It costs one
+	// credit whatever the size, and a long history is what lets smoothed
+	// indicators such as RSI and EMA settle on the API's own values.
+	historySize = 500
+	// symbolWorkers bounds how many symbols of one rule load at once.
+	symbolWorkers = 8
+)
+
+// ErrRuleNotFound means the user has no such rule.
+var ErrRuleNotFound = errors.New("rule not found")
+
+// Rules finds a user's rule.
+type Rules interface {
+	Get(ctx context.Context, userID, ruleID string) (rule.Rule, bool, error)
+}
+
+// Source fetches candles from the market.
+type Source interface {
+	TimeSeries(ctx context.Context, symbol, interval string, size int, priority market.Priority) ([]market.Candle, error)
+	Fundamentals(ctx context.Context, endpoint, symbol string, priority market.Priority) (json.RawMessage, error)
+}
+
+// Cache stores closed daily candles and fundamentals responses.
+type Cache interface {
+	FetchedAt(ctx context.Context, symbol string) (time.Time, bool, error)
+	Candles(ctx context.Context, symbol string) ([]market.Candle, error)
+	Save(ctx context.Context, symbol string, candles []market.Candle, fetchedAt time.Time) error
+	Fundamentals(ctx context.Context, symbol, endpoint string) (body []byte, fetchedAt time.Time, ok bool, err error)
+	SaveFundamentals(ctx context.Context, symbol, endpoint string, body []byte, fetchedAt time.Time) error
+}
+
+// Alert is one firing found by a backtest.
+type Alert struct {
+	Symbol string
+	Date   time.Time
+	Values map[string]float64
+}
+
+// Service answers questions about daily data.
+type Service struct {
+	rules  Rules
+	source Source
+	cache  Cache
+	now    func() time.Time
+
+	candleFetches      flights[[]market.Candle]
+	fundamentalFetches flights[[]byte]
+}
+
+// New returns a daily service.
+func New(rules Rules, source Source, cache Cache) *Service {
+	return &Service{rules: rules, source: source, cache: cache, now: time.Now}
+}
+
+// Backtest returns what the rule would have fired over the last days
+// trading days of each of its symbols, ordered by symbol then date.
+func (s *Service) Backtest(ctx context.Context, userID, ruleID string, days int) ([]Alert, error) {
+	rl, found, err := s.rules.Get(ctx, userID, ruleID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrRuleNotFound
+	}
+	cond, err := condition.Parse(rl.Condition)
+	if err != nil {
+		return nil, fmt.Errorf("stored rule %s does not parse: %w", ruleID, err)
+	}
+	for _, operand := range cond.Operands() {
+		if ind, ok := operand.(condition.Indicator); ok && ind.Interval != condition.DailyInterval {
+			return nil, ErrNotDaily
+		}
+	}
+
+	perSymbol := make([][]Alert, len(rl.Symbols))
+	errs := make([]error, len(rl.Symbols))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, symbolWorkers)
+	for i, symbol := range rl.Symbols {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+
+			candles, err := s.Candles(ctx, symbol, market.Interactive)
+			if err != nil {
+				errs[i] = fmt.Errorf("%s: %w", symbol, err)
+				return
+			}
+			fields, err := s.FieldValues(ctx, cond, symbol, market.Interactive)
+			if err != nil {
+				errs[i] = fmt.Errorf("%s: %w", symbol, err)
+				return
+			}
+			history, err := BuildDays(cond, candles, fields)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			for _, firing := range Replay(cond, history, days) {
+				perSymbol[i] = append(perSymbol[i], Alert{Symbol: symbol, Date: firing.Date, Values: firing.Values})
+			}
+		}()
+	}
+	wg.Wait()
+
+	var alerts []Alert
+	for i := range rl.Symbols {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		alerts = append(alerts, perSymbol[i]...)
+	}
+	return alerts, nil
+}
+
+// Candles returns the symbol's closed daily candles, oldest first. They are
+// fetched at most once a day per symbol, whoever asks and however many ask
+// at once; every other call is served from the cache.
+func (s *Service) Candles(ctx context.Context, symbol string, priority market.Priority) ([]market.Candle, error) {
+	today := s.now().UTC().Truncate(24 * time.Hour)
+	fetchedAt, ok, err := s.cache.FetchedAt(ctx, symbol)
+	if err != nil {
+		return nil, err
+	}
+	if ok && !fetchedAt.Before(today) {
+		return s.cache.Candles(ctx, symbol)
+	}
+
+	return s.candleFetches.do(ctx, symbol, func(ctx context.Context) ([]market.Candle, error) {
+		return s.refresh(ctx, symbol, priority, today)
+	})
+}
+
+func (s *Service) refresh(ctx context.Context, symbol string, priority market.Priority, today time.Time) ([]market.Candle, error) {
+	fetched, err := s.source.TimeSeries(ctx, symbol, condition.DailyInterval, historySize, priority)
+	if err != nil {
+		if market.IsRequestError(err) {
+			// The market does not know the symbol. Remember that for the
+			// day, or every refresh would spend a credit asking again.
+			if saveErr := s.cache.Save(ctx, symbol, nil, s.now()); saveErr != nil {
+				return nil, saveErr
+			}
+		}
+		return nil, err
+	}
+	// Only closed candles count: today's is still forming.
+	closed := fetched[:0:0]
+	for _, candle := range fetched {
+		if candle.Start.Before(today) {
+			closed = append(closed, candle)
+		}
+	}
+	if err := s.cache.Save(ctx, symbol, closed, s.now()); err != nil {
+		return nil, err
+	}
+	return closed, nil
+}
+// Package service evaluates rules on daily candles.
+package service
+
+import (
+	"errors"
+	"time"
+
+	"alertengine/app/indicator"
+	"alertengine/app/market"
+	"alertengine/app/rule/condition"
+)
+
+// ErrNotDaily means the rule reads intraday candles, which daily data cannot
+// provide.
+var ErrNotDaily = errors.New("the rule uses an intraday indicator; a backtest runs on daily candles, so use interval 1day or price")
+
+// Day is a symbol at the close of one trading day.
+type Day struct {
+	Date   time.Time
+	Values Values
+}
+
+// Values holds operand values by operand key.
+type Values map[string]float64
+
+// Lookup implements condition.Snapshot.
+func (v Values) Lookup(key string) (float64, bool) {
+	value, ok := v[key]
+	return value, ok
+}
+
+// Firing is a rule firing on a day.
+type Firing struct {
+	Date   time.Time
+	Values map[string]float64
+}
+
+// BuildDays computes, for each candle, the value of every operand the
+// condition reads: price is the close, an indicator is computed over the
+// candles up to and including that day, and a field is its current value
+// from fields, the same on every day.
+func BuildDays(cond *condition.Condition, candles []market.Candle, fields Values) ([]Day, error) {
+	type series struct {
+		key  string
+		calc indicator.Calculator
+	}
+	var indicators []series
+	price := false
+	for _, operand := range cond.Operands() {
+		switch o := operand.(type) {
+		case condition.Price:
+			price = true
+		case condition.Indicator:
+			if o.Interval != condition.DailyInterval {
+				return nil, ErrNotDaily
+			}
+			calc, err := indicator.New(o.Name, o.Params)
+			if err != nil {
+				return nil, err
+			}
+			indicators = append(indicators, series{key: o.Key(), calc: calc})
+		}
+	}
+
+	days := make([]Day, len(candles))
+	for i, candle := range candles {
+		values := make(Values, len(indicators)+len(fields)+1)
+		for key, value := range fields {
+			values[key] = value
+		}
+		if price {
+			values[condition.PriceKey] = candle.Close
+		}
+		for _, s := range indicators {
+			s.calc.Update(candle.Close)
+			if v, ok := s.calc.Value(); ok {
+				values[s.key] = v
+			}
+		}
+		days[i] = Day{Date: candle.Start, Values: values}
+	}
+	return days, nil
+}
+
+// Replay returns the days within the last window days on which the rule
+// would have fired. A rule fires when its condition turns true; the day
+// before the window sets whether it was already true going in.
+func Replay(cond *condition.Condition, days []Day, window int) []Firing {
+	at := func(i int) Values {
+		if i < 0 {
+			return Values{}
+		}
+		return days[i].Values
+	}
+
+	start := max(0, len(days)-window)
+	active := start > 0 && cond.Eval(at(start-2), at(start-1))
+
+	var firings []Firing
+	for i := start; i < len(days); i++ {
+		now := cond.Eval(at(i-1), at(i))
+		if now && !active {
+			firings = append(firings, Firing{Date: days[i].Date, Values: cond.Values(at(i))})
+		}
+		active = now
+	}
+	return firings
+}
+// Package engine holds the types shared by the engine's evaluation and its
+// store.
+package engine
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// LoadedRule is a stored rule with its state on each symbol, as read at
+// startup.
+type LoadedRule struct {
+	RuleID    string
+	UserID    string
+	Condition json.RawMessage
+	// Active maps a symbol to whether the condition held at the last
+	// recorded evaluation.
+	Active map[string]bool
+}
+
+// SymbolState is what the engine remembers about a symbol between ticks.
+type SymbolState struct {
+	LastTick time.Time
+	Price    float64
+	// Series is the state of the symbol's indicators as JSON. In Effects,
+	// nil means it did not change and the stored value stays.
+	Series json.RawMessage
+}
+
+// Candle is a closed candle reduced to what indicators read.
+type Candle struct {
+	Start time.Time
+	Close float64
+}
+
+// WarmRequest asks for the recent closed candles of a symbol at an interval,
+// to bring a new indicator up to date with the market.
+type WarmRequest struct {
+	Symbol   string
+	Interval string
+}
+
+// Transition is a rule's condition changing on a symbol. Active true is a
+// firing and becomes an alert; false re-arms the rule.
+type Transition struct {
+	RuleID string
+	UserID string
+	Symbol string
+	Active bool
+	// Seq orders this change against every other change on the symbol.
+	Seq         int64
+	TriggeredAt time.Time
+	Values      map[string]float64
+}
+
+// BatchResult is the outcome of an eval ticks request. Error is empty when
+// every tick was applied.
+type BatchResult struct {
+	BatchID  string
+	Accepted int
+	Error    string
+}
+
+// Effects is everything one batch of records changed. It is committed as one
+// transaction together with the offsets of those records.
+type Effects struct {
+	Transitions []Transition
+	Results     []BatchResult
+	Symbols     map[string]SymbolState
+}
+
+// NewEffects returns an empty set of effects.
+func NewEffects() *Effects {
+	return &Effects{Symbols: make(map[string]SymbolState)}
+}
+// Package event defines the messages on the events topic. Ticks and rule
+// changes for one symbol share a partition, so the engine sees them in the
+// order they were published.
+package event
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+)
+
+// Message types.
+const (
+	TypeTicks       = "ticks"
+	TypeRuleAdded   = "rule_added"
+	TypeRuleRemoved = "rule_removed"
+)
+
+// EvalPrefix marks symbols that exist only for the eval ticks endpoint.
+const EvalPrefix = "EVAL:"
+
+// MaxTicksPerMessage bounds a tick batch. The engine numbers the ticks of a
+// message within this range to order every state change.
+const MaxTicksPerMessage = 1_000_000
+
+// Envelope is one message on the topic.
+type Envelope struct {
+	Type string `json:"type"`
+	// BatchID is set for an eval ticks request: the engine applies the batch
+	// all or nothing and records the outcome under this id.
+	BatchID string `json:"batch_id,omitempty"`
+	Ticks   []Tick `json:"ticks,omitempty"`
+	Rule    *Rule  `json:"rule,omitempty"`
+}
+
+// Tick is one price observation.
+type Tick struct {
+	Symbol    string    `json:"symbol"`
+	Price     float64   `json:"price"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// Rule is a rule attached to, or detached from, one symbol.
+type Rule struct {
+	RuleID    string          `json:"rule_id"`
+	UserID    string          `json:"user_id,omitempty"`
+	Symbol    string          `json:"symbol"`
+	Condition json.RawMessage `json:"condition,omitempty"`
+}
+
+// PartitionKey is the record key for a symbol. Every EVAL: symbol shares one
+// key, and so one partition, which lets a request touching several of them
+// be applied atomically.
+func PartitionKey(symbol string) string {
+	if strings.HasPrefix(symbol, EvalPrefix) {
+		return EvalPrefix
+	}
+	return symbol
+}
+
+func (e Envelope) key() (string, error) {
+	switch {
+	case e.Rule != nil:
+		return PartitionKey(e.Rule.Symbol), nil
+	case len(e.Ticks) > 0:
+		return PartitionKey(e.Ticks[0].Symbol), nil
+	}
+	return "", fmt.Errorf("event: %s message has neither a rule nor ticks", e.Type)
+}
+
+// Decode parses a record value.
+func Decode(value []byte) (Envelope, error) {
+	var e Envelope
+	if err := json.Unmarshal(value, &e); err != nil {
+		return Envelope{}, fmt.Errorf("event: decode: %w", err)
+	}
+	switch e.Type {
+	case TypeTicks:
+	case TypeRuleAdded, TypeRuleRemoved:
+		if e.Rule == nil {
+			return Envelope{}, fmt.Errorf("event: %s message without a rule", e.Type)
+		}
+	default:
+		return Envelope{}, fmt.Errorf("event: unknown message type %q", e.Type)
+	}
+	return e, nil
+}
+
+// Publisher writes envelopes to the topic.
+type Publisher struct {
+	client *kgo.Client
+	// rules, when set, is a topic that gets a copy of every rule change.
+	rules string
+}
+
+// NewPublisher returns a publisher that produces through client.
+func NewPublisher(client *kgo.Client) *Publisher {
+	return &Publisher{client: client}
+}
+
+// MirrorRuleChanges makes the publisher also write every rule change to
+// topic. The events feed mixes rule changes with ticks, which the engine
+// needs for their order; a reader that only follows rules, such as the
+// stream ingest, reads this topic and never sees a tick.
+func (p *Publisher) MirrorRuleChanges(topic string) *Publisher {
+	p.rules = topic
+	return p
+}
+
+// Publish writes the envelopes and returns once the broker has acknowledged
+// all of them.
+func (p *Publisher) Publish(ctx context.Context, envelopes ...Envelope) error {
+	records, err := p.records(envelopes)
+	if err != nil {
+		return err
+	}
+	if err := p.client.ProduceSync(ctx, records...).FirstErr(); err != nil {
+		return fmt.Errorf("event: publish: %w", err)
+	}
+	return nil
+}
+
+// records encodes the envelopes for the events feed, each rule change
+// followed by its copy for the rules topic. Both use the symbol's key, so a
+// symbol's changes keep their order in either topic.
+func (p *Publisher) records(envelopes []Envelope) ([]*kgo.Record, error) {
+	records := make([]*kgo.Record, 0, len(envelopes))
+	for _, e := range envelopes {
+		key, err := e.key()
+		if err != nil {
+			return nil, err
+		}
+		value, err := json.Marshal(e)
+		if err != nil {
+			return nil, fmt.Errorf("event: encode: %w", err)
+		}
+		records = append(records, &kgo.Record{Key: []byte(key), Value: value})
+		if e.Rule != nil && p.rules != "" {
+			records = append(records, &kgo.Record{Topic: p.rules, Key: []byte(key), Value: value})
+		}
+	}
+	return records, nil
+}
+
+// Send queues the envelope and returns at once; failed is called if the
+// broker does not take it. Envelopes for one symbol are delivered in the
+// order they were sent.
+func (p *Publisher) Send(ctx context.Context, e Envelope, failed func(error)) {
+	key, err := e.key()
+	if err != nil {
+		failed(err)
+		return
+	}
+	value, err := json.Marshal(e)
+	if err != nil {
+		failed(fmt.Errorf("event: encode: %w", err))
+		return
+	}
+	p.client.Produce(ctx, &kgo.Record{Key: []byte(key), Value: value}, func(_ *kgo.Record, err error) {
+		if err != nil {
+			failed(fmt.Errorf("event: publish: %w", err))
+		}
+	})
+}
+
+// FormatTime renders t the way the API reports times: RFC 3339 in UTC with
+// milliseconds, or with more digits when t has them.
+func FormatTime(t time.Time) string {
+	t = t.UTC()
+	if t.Nanosecond()%int(time.Millisecond) == 0 {
+		return t.Format("2006-01-02T15:04:05.000Z")
+	}
+	return t.Format(time.RFC3339Nano)
+}
+package cmd
+
+import (
+	"time"
+
+	"github.com/spf13/cobra"
+
+	alertcontroller "alertengine/app/alert/controller"
+	alertrepository "alertengine/app/alert/repository"
+	dailycontroller "alertengine/app/daily/controller"
+	dailyrepository "alertengine/app/daily/repository"
+	dailyservice "alertengine/app/daily/service"
+	"alertengine/app/event"
+	health "alertengine/app/health/controller"
+	"alertengine/app/market"
+	"alertengine/app/platform/httpserver"
+	"alertengine/app/platform/kafka"
+	"alertengine/app/platform/postgres"
+	rulecontroller "alertengine/app/rule/controller"
+	rulerepository "alertengine/app/rule/repository"
+	ruleservice "alertengine/app/rule/service"
+	tickcontroller "alertengine/app/tick/controller"
+	tickrepository "alertengine/app/tick/repository"
+	tickservice "alertengine/app/tick/service"
+	uicontroller "alertengine/app/ui/controller"
+)
+
+// evalTicksWait is how long POST /eval/ticks waits for the engine to commit.
+const evalTicksWait = 15 * time.Second
+
+func newAPICommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "api",
+		Short: "Serve the HTTP API",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			cfg, log, err := setup("api")
+			if err != nil {
+				return err
+			}
+
+			pool, err := postgres.Connect(ctx, cfg.DatabaseURL)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+
+			producer, err := kafka.NewProducer(cfg.KafkaBrokers, cfg.EventsTopic)
+			if err != nil {
+				return err
+			}
+			defer producer.Close()
+			publisher := event.NewPublisher(producer).MirrorRuleChanges(cfg.RulesTopic)
+
+			if cfg.EvalToken == "" {
+				log.Warn("EVAL_TOKEN is not set: POST /eval/ticks accepts requests without a token")
+			}
+
+			if cfg.TwelveDataAPIKey == "" {
+				log.Warn("TWELVEDATA_API_KEY is not set: backtests answer 503")
+			}
+			rules := rulerepository.New(pool)
+			marketClient := market.NewClient(cfg.TwelveDataAPIURL, cfg.TwelveDataAPIKey,
+				market.NewCredits(pool, cfg.CreditsPerMinute, cfg.CreditsReserve))
+
+			router := httpserver.NewRouter(log)
+			health.New(map[string]health.Pinger{"postgres": pool, "kafka": producer}).Register(router)
+			rulecontroller.New(ruleservice.New(rules, publisher, log)).Register(router)
+			dailycontroller.New(dailyservice.New(rules, marketClient, dailyrepository.New(pool))).Register(router)
+			alertcontroller.New(alertrepository.New(pool)).Register(router)
+			tickcontroller.New(tickservice.New(publisher, tickrepository.New(pool), evalTicksWait), cfg.EvalToken).Register(router)
+			uicontroller.New().Register(router)
+
+			return httpserver.Run(ctx, cfg.HTTPAddr, router, log)
+		},
+	}
+}
+package cmd
+
+import (
+	"context"
+
+	"github.com/spf13/cobra"
+
+	"alertengine/app/engine"
+	"alertengine/app/engine/repository"
+	"alertengine/app/engine/service"
+	"alertengine/app/engine/worker"
+	"alertengine/app/event"
+	"alertengine/app/market"
+	"alertengine/app/platform/kafka"
+	"alertengine/app/platform/postgres"
+)
+
+// warmupCandles is how much history a new stream indicator starts from:
+// enough for smoothed indicators to settle on the API's own values.
+const warmupCandles = 500
+
+func newEngineCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "engine",
+		Short: "Consume ticks and evaluate rules",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			cfg, log, err := setup("engine")
+			if err != nil {
+				return err
+			}
+
+			if err := cfg.CheckShard(); err != nil {
+				return err
+			}
+
+			pool, err := postgres.Connect(ctx, cfg.DatabaseURL)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+
+			// Of several engines each owns a share of the partitions, and
+			// with them the symbols whose records land there.
+			shard := kafka.Shard{Index: cfg.EngineShard, Count: cfg.EngineShards}
+			partitions := shard.Partitions(cfg.EventsPartitions)
+			owns := func(symbol string) bool {
+				return shard.Owns(kafka.PartitionOf(event.PartitionKey(symbol), cfg.EventsPartitions))
+			}
+
+			// State and offsets were committed together, so reading both
+			// here gives the state exactly as of those offsets.
+			store := repository.NewStore(pool)
+			rules, err := store.LoadRules(ctx, owns)
+			if err != nil {
+				return err
+			}
+			symbols, err := store.LoadSymbols(ctx, owns)
+			if err != nil {
+				return err
+			}
+			next, err := store.LoadOffsets(ctx, cfg.EventsTopic)
+			if err != nil {
+				return err
+			}
+
+			consumer, err := kafka.NewPartitionConsumer(cfg.KafkaBrokers, cfg.EventsTopic, partitions, next)
+			if err != nil {
+				return err
+			}
+			defer consumer.Close()
+
+			// Without a key there is no market history: indicators on
+			// market symbols then start from the engine's own candles.
+			var history worker.History
+			if cfg.TwelveDataAPIKey != "" {
+				client := market.NewClient(cfg.TwelveDataAPIURL, cfg.TwelveDataAPIKey,
+					market.NewCredits(pool, cfg.CreditsPerMinute, cfg.CreditsReserve))
+				history = func(ctx context.Context, req engine.WarmRequest) ([]engine.Candle, error) {
+					candles, err := client.TimeSeries(ctx, req.Symbol, req.Interval, warmupCandles, market.Interactive)
+					if err != nil {
+						return nil, err
+					}
+					out := make([]engine.Candle, len(candles))
+					for i, candle := range candles {
+						out[i] = engine.Candle{Start: candle.Start, Close: candle.Close}
+					}
+					return out, nil
+				}
+			} else {
+				log.Warn("TWELVEDATA_API_KEY is not set: stream indicators start without market history")
+			}
+
+			log.Info("engine consuming", "topic", cfg.EventsTopic, "shard", shard.Index, "shards", shard.Count,
+				"partitions", partitions, "rules", len(rules), "symbols", len(symbols))
+			evaluator := service.New(rules, symbols, log, service.Options{Warm: history != nil})
+			return worker.NewConsumer(consumer, evaluator, store, history, cfg.EventsTopic, log).Run(ctx)
+		},
+	}
+}

@@ -1,0 +1,1 @@
+{"agentType":"ui-builder","isBuiltIn":false,"description":"Build trader UI","name":"ui-builder","spawnDepth":0,"requestShape":"background","requestNonInteractive":true,"model":"fable","pickedEffortModel":"fable","taskKind":"in_process_teammate","teamName":"session-e05c4adf","color":"green","planModeRequired":false,"spawnedAgentType":"general-purpose","permissionMode":"auto"}
