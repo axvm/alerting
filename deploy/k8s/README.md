@@ -17,8 +17,12 @@ What the manifests guarantee:
   Every app pod has an initContainer that waits for that Job to complete, so
   nothing consumes or serves before the schema and the topic exist. The wait
   runs once per pod, not on a container restart after a crash.
-- `engine`, `ws-ingest` and `daily` are `replicas: 1` with `strategy: Recreate`:
-  the old pod is gone before the new one starts. Do not scale `engine`.
+- `ws-ingest` and `daily` are `replicas: 1` with `strategy: Recreate`: the
+  old pod is gone before the new one starts.
+- `engine` is a StatefulSet of shards: pod `engine-<i>` owns the partitions
+  whose number leaves `i` when divided by `ENGINE_SHARDS`. Its `replicas`
+  must equal `ENGINE_SHARDS` in the ConfigMap. To change the number of
+  engines, scale the StatefulSet to 0, change both, and scale up.
 - `api` has 2 replicas, readiness on `/readyz`, liveness on `/healthz`.
 - `EVAL_TOKEN` and `TWELVEDATA_API_KEY` come from the Secret
   `alertengine-secrets`, referenced by name only. It is created from `.env`
@@ -45,7 +49,7 @@ It never touches another cluster: every command uses
 
 ```sh
 kubectl --context kind-alertengine -n alertengine get pods
-kubectl --context kind-alertengine -n alertengine logs deploy/engine -f
+kubectl --context kind-alertengine -n alertengine logs engine-0 -f
 kind delete cluster --name alertengine      # removes everything, data included
 ```
 
