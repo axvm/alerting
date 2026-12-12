@@ -10,7 +10,7 @@ api:
   replicas: 3
 
 engine:
-  shards: 3
+  shards: 1
 
 ingress:
   enabled: true
