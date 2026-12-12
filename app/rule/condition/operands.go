@@ -1,0 +1,178 @@
+package condition
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"alertengine/app/indicator"
+)
+
+// PriceKey is the snapshot key of the price operand.
+const PriceKey = "price"
+
+// DailyInterval is the interval of daily rules; the others are stream
+// intervals.
+const DailyInterval = "1day"
+
+// Intervals lists the candle intervals a rule may use.
+var Intervals = []string{"1min", "5min", "1h", DailyInterval}
+
+// Operand is one side of a comparison.
+type Operand interface {
+	// Key identifies the operand's value in a Snapshot. Two operands with
+	// the same key are the same series, so it is computed once per symbol.
+	Key() string
+	// Value reads the operand at s; false means not available yet.
+	Value(s Snapshot) (float64, bool)
+}
+
+// operandParsers is the registry: add an operand kind here and it is accepted
+// by validation. Its values are supplied by whoever fills the Snapshot.
+var operandParsers = map[string]func(raw json.RawMessage, path string) (Operand, error){
+	"value":     parseConstant,
+	"price":     parsePrice,
+	"indicator": parseIndicator,
+}
+
+func parseOperand(raw json.RawMessage, path string) (Operand, error) {
+	fields, err := object(raw, path)
+	if err != nil {
+		return nil, err
+	}
+	supported := strings.Join(sortedKeys(operandParsers), ", ")
+	if len(fields) != 1 {
+		return nil, invalid(path, "must have exactly one key naming the operand; supported: %s", supported)
+	}
+	for kind, body := range fields {
+		parse, ok := operandParsers[kind]
+		if !ok {
+			return nil, invalid(path, "unknown operand %q; supported: %s", kind, supported)
+		}
+		return parse(body, path+"."+kind)
+	}
+	panic("unreachable")
+}
+
+// Constant is {"value": 1.085}.
+type Constant float64
+
+// Key is the same for every constant: a constant never reads the snapshot.
+func (c Constant) Key() string { return "value" }
+
+// Value returns the constant.
+func (c Constant) Value(Snapshot) (float64, bool) { return float64(c), true }
+
+func parseConstant(raw json.RawMessage, path string) (Operand, error) {
+	var number *float64
+	if err := json.Unmarshal(raw, &number); err != nil || number == nil {
+		return nil, invalid(path, "must be a number")
+	}
+	return Constant(*number), nil
+}
+
+// Price is {"price": {}}: the latest tick on the stream, the latest daily
+// close in daily rules.
+type Price struct{}
+
+// Key returns PriceKey.
+func (Price) Key() string { return PriceKey }
+
+// Value reads the price from s.
+func (Price) Value(s Snapshot) (float64, bool) { return s.Lookup(PriceKey) }
+
+func parsePrice(raw json.RawMessage, path string) (Operand, error) {
+	fields, err := object(raw, path)
+	if err != nil {
+		return nil, err
+	}
+	if len(fields) != 0 {
+		return nil, invalid(path, "takes no parameters; write {}")
+	}
+	return Price{}, nil
+}
+
+// Indicator is {"indicator": {"name": "rsi", "interval": "5min", ...}} with
+// the indicator's own parameters alongside.
+type Indicator struct {
+	Name     string
+	Interval string
+	// Params holds the remaining parameters as written, for example
+	// {"time_period": "14"}.
+	Params map[string]string
+	key    string
+}
+
+// Key is the indicator's name, interval and parameters in a fixed order,
+// for example "rsi:5min:time_period=14".
+func (i Indicator) Key() string { return i.key }
+
+// Value reads the indicator from s.
+func (i Indicator) Value(s Snapshot) (float64, bool) { return s.Lookup(i.key) }
+
+func parseIndicator(raw json.RawMessage, path string) (Operand, error) {
+	fields, err := object(raw, path)
+	if err != nil {
+		return nil, err
+	}
+
+	ind := Indicator{Params: make(map[string]string)}
+	if err := requiredString(fields, "name", path, &ind.Name); err != nil {
+		return nil, err
+	}
+	if err := requiredString(fields, "interval", path, &ind.Interval); err != nil {
+		return nil, err
+	}
+	if !slices.Contains(Intervals, ind.Interval) {
+		return nil, invalid(path+".interval", "unsupported interval %q; supported: %s", ind.Interval, strings.Join(Intervals, ", "))
+	}
+
+	key := []string{ind.Name, ind.Interval}
+	for _, name := range sortedKeys(fields) {
+		if name == "name" || name == "interval" {
+			continue
+		}
+		value, ok := scalar(fields[name])
+		if !ok {
+			return nil, invalid(path+"."+name, "must be a number or a string")
+		}
+		ind.Params[name] = value
+		key = append(key, name+"="+value)
+	}
+	ind.key = strings.Join(key, ":")
+
+	// Building the calculator checks the name and every parameter.
+	if _, err := indicator.New(ind.Name, ind.Params); err != nil {
+		var bad *indicator.ParamError
+		if errors.As(err, &bad) {
+			return nil, invalid(path+"."+bad.Param, "%s", bad.Reason)
+		}
+		return nil, invalid(path, "%v", err)
+	}
+	return ind, nil
+}
+
+func requiredString(fields map[string]json.RawMessage, name, path string, into *string) error {
+	raw, ok := fields[name]
+	if !ok {
+		return invalid(path+"."+name, "required")
+	}
+	if err := json.Unmarshal(raw, into); err != nil || *into == "" {
+		return invalid(path+"."+name, "must be a non-empty string")
+	}
+	return nil
+}
+
+// scalar returns a JSON number or string as text.
+func scalar(raw json.RawMessage) (string, bool) {
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err == nil && len(raw) > 0 && raw[0] != '"' && number != "" {
+		return number.String(), true
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil && len(raw) > 0 && raw[0] == '"' {
+		return text, true
+	}
+	return "", false
+}
