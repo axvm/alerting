@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alert Engine</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #0a0d12; --panel: #10151c; --panel2: #151b24; --line: #212a36; --line2: #2c3847;
+  --text: #d8dee7; --muted: #7f8b9a; --dim: #566170;
+  --accent: #4ea1ff; --green: #33c27f; --red: #f25f5c; --amber: #e3ad3f; --violet: #a78bfa;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); }
+button, input, select, textarea { font: inherit; color: inherit; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+
+header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-bottom: 1px solid var(--line);
+  background: var(--panel); position: sticky; top: 0; z-index: 5; }
+.brand { font-weight: 650; letter-spacing: .02em; white-space: nowrap; }
+.brand b { color: var(--accent); font-weight: 650; }
+.user { display: flex; align-items: center; gap: 8px; }
+.user label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.user input { width: 190px; }
+.status { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+.dot.live { background: var(--green); box-shadow: 0 0 0 3px rgba(51,194,127,.15); }
+.dot.down { background: var(--red); box-shadow: 0 0 0 3px rgba(242,95,92,.15); }
+
+main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; padding: 12px 16px; align-items: start; }
+.col { display: grid; gap: 12px; min-width: 0; }
+.feedcol { position: sticky; top: 56px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+section > h2 { margin: 0; padding: 8px 12px; font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--muted); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+section > h2 .count { color: var(--text); font-family: var(--mono); letter-spacing: 0; }
+section > h2 .right { margin-left: auto; display: flex; gap: 8px; align-items: center; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.body { padding: 12px; }
+
+input[type=text], input[type=number], select, textarea {
+  background: var(--bg); border: 1px solid var(--line2); border-radius: 4px; padding: 4px 7px; min-height: 28px; outline: none; }
+input::placeholder, textarea::placeholder { color: var(--dim); }
+input:focus, select:focus, textarea:focus, .chips:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(78,161,255,.2); }
+input.bad { border-color: var(--red); box-shadow: 0 0 0 2px rgba(242,95,92,.2); }
+input[type=number] { font-family: var(--mono); -moz-appearance: textfield; appearance: textfield; }
+input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+select { padding-right: 4px; }
+button { background: var(--panel2); border: 1px solid var(--line2); border-radius: 4px; padding: 4px 10px; min-height: 28px; cursor: pointer; white-space: nowrap; }
+button:hover:not(:disabled) { border-color: var(--dim); background: #1b232e; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 650; padding: 5px 16px; }
+button.primary:hover:not(:disabled) { background: #6bb2ff; border-color: #6bb2ff; }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 4px 6px; }
+button.ghost:hover:not(:disabled) { color: var(--text); background: var(--panel2); border-color: var(--line2); }
+button.danger { color: var(--red); }
+button.danger.armed { background: var(--red); border-color: var(--red); color: #1a0606; font-weight: 650; }
+button.small { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+
+.templates { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
+.templates .muted { font-size: 12px; margin-right: 2px; }
+.templates button { border-radius: 999px; font-size: 12px; min-height: 24px; padding: 2px 10px; }
+.fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 10px; margin-bottom: 12px; }
+.field > label, .lbl { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 4px; }
+.field input[type=text] { width: 100%; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; background: var(--bg); border: 1px solid var(--line2);
+  border-radius: 4px; padding: 2px 4px; min-height: 28px; cursor: text; }
+.chips input { border: 0 !important; box-shadow: none !important; background: transparent; flex: 1; min-width: 110px; min-height: 22px; padding: 0 3px; text-transform: uppercase; }
+.chips input::placeholder { text-transform: none; }
+.chip { display: inline-flex; align-items: center; gap: 2px; background: #1a2533; border: 1px solid var(--line2); border-radius: 3px;
+  padding: 0 2px 0 6px; font-family: var(--mono); font-size: 12px; line-height: 20px; }
+.chip button { min-height: 0; padding: 0 4px; border: 0; background: transparent; color: var(--muted); line-height: 18px; }
+.chip button:hover { color: var(--red) !important; background: transparent !important; }
+.sym { display: inline-block; background: #1a2533; border: 1px solid var(--line2); border-radius: 3px; padding: 0 6px; font-family: var(--mono); font-size: 12px; line-height: 18px; }
+
+.grp { border-left: 2px solid var(--accent); padding-left: 10px; display: grid; gap: 6px; }
+.grp.nested { border-left-color: var(--violet); background: rgba(167,139,250,.05); padding: 8px 8px 8px 10px; border-radius: 0 4px 4px 0; }
+.grp-head, .grp-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grp-head .muted { font-size: 12px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; min-height: 24px; padding: 1px 10px; font-size: 11px; font-weight: 650; letter-spacing: .06em; color: var(--muted); }
+.seg button:first-child { border-radius: 4px 0 0 4px; }
+.seg button:last-child { border-radius: 0 4px 4px 0; margin-left: -1px; }
+.seg button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #06121f; position: relative; }
+.grp.nested > .grp-head .seg button[aria-pressed=true] { background: var(--violet); border-color: var(--violet); }
+.row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.row > select { font-weight: 600; }
+.opnd { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; background: var(--panel2); border: 1px solid var(--line);
+  border-radius: 5px; padding: 3px; }
+.opnd .p { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 11px; }
+.opnd .p input, .opnd .p select { color: var(--text); font-size: 13px; }
+.opnd input[type=number] { width: 96px; }
+.opnd input.per { width: 52px; }
+.opnd input.fld { width: 270px; font-family: var(--mono); font-size: 12px; }
+.detached { border: 1px dashed var(--line2); border-radius: 5px; padding: 10px 12px; color: var(--muted); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+
+.summary { margin-top: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; display: flex; gap: 10px; align-items: baseline; }
+.summary .txt { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; flex: 1; }
+.badge { display: inline-block; font-size: 10px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; border-radius: 3px; padding: 1px 6px; border: 1px solid; white-space: nowrap; }
+.badge.stream { color: var(--green); border-color: rgba(51,194,127,.45); background: rgba(51,194,127,.08); }
+.badge.daily { color: var(--amber); border-color: rgba(227,173,63,.45); background: rgba(227,173,63,.08); }
+.badge.mixed { color: var(--red); border-color: rgba(242,95,92,.45); background: rgba(242,95,92,.08); }
+.hint { margin-top: 6px; font-size: 12px; color: var(--amber); }
+details.json { margin-top: 8px; }
+details.json summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 2px 0; width: fit-content; border-radius: 3px; }
+details.json summary:hover { color: var(--text); }
+details.json textarea { width: 100%; min-height: 170px; margin-top: 6px; font-family: var(--mono); font-size: 12px; resize: vertical; tab-size: 2; white-space: pre; }
+.err { color: var(--red); font-size: 12.5px; overflow-wrap: anywhere; }
+.formerr { margin-top: 10px; border: 1px solid rgba(242,95,92,.45); background: rgba(242,95,92,.08); border-radius: 5px; padding: 7px 10px; font-family: var(--mono); }
+.actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line2); border-radius: 3px; padding: 0 4px; color: var(--muted); }
+
+.empty { padding: 26px 16px; text-align: center; color: var(--muted); }
+.empty strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 3px; }
+.rule { padding: 9px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 3px; }
+.rule:last-child { border-bottom: 0; }
+.rule.flash { animation: flash 2.5s ease-out; }
+.rule-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rule-name { font-weight: 600; overflow-wrap: anywhere; }
+.rule-name.auto { font-family: var(--mono); font-size: 12.5px; }
+.rule-top .syms { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.rule-top .acts { margin-left: auto; display: flex; gap: 6px; }
+.rule-cond { font-family: var(--mono); font-size: 12px; color: #b4bfcc; overflow-wrap: anywhere; }
+.rule-meta { font-size: 12px; color: var(--muted); }
+.rule-meta .hot { color: var(--green); }
+.bt { margin-top: 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; font-size: 12px; display: grid; gap: 5px; }
+.bt-head { display: flex; gap: 8px; align-items: baseline; }
+.bt-head button { margin-left: auto; }
+.bt-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 132px; overflow: auto; }
+.bt-item { font-family: var(--mono); font-size: 11.5px; background: var(--panel2); border: 1px solid var(--line); border-radius: 3px; padding: 0 6px; line-height: 19px; }
+.bt-item .s { color: var(--amber); }
+
+.feed { max-height: calc(100vh - 124px); overflow: auto; }
+.fire { padding: 6px 12px; border-bottom: 1px solid var(--line); border-left: 2px solid transparent; display: grid; gap: 1px; }
+.fire.fresh { animation: fresh 8s ease-out both; }
+.fire-top { display: flex; align-items: baseline; gap: 8px; }
+.fire-time { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.fire-sym { font-family: var(--mono); font-weight: 650; color: var(--amber); white-space: nowrap; }
+.fire-rule { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fire-rule.gone { color: var(--muted); font-style: italic; }
+.fire-lat { font-family: var(--mono); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.fire-lat.fast { color: var(--green); }
+.fire-vals { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.fire-vals b { color: var(--text); font-weight: 500; }
+.newtag { font-size: 9.5px; font-weight: 700; letter-spacing: .08em; color: #06121f; background: var(--green); border-radius: 3px; padding: 0 4px; animation: fadeout 8s linear both; }
+#filter { width: 150px; min-height: 24px; padding: 2px 7px; font-size: 12px; }
+@keyframes fresh { 0% { background: rgba(51,194,127,.30); border-left-color: var(--green); } 70% { background: rgba(51,194,127,.07); border-left-color: var(--green); } 100% { background: transparent; border-left-color: transparent; } }
+@keyframes fadeout { 0%, 75% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes flash { 0% { background: rgba(78,161,255,.28); } 100% { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .fire.fresh, .rule.flash, .newtag { animation-duration: .01s; } }
+
+#toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 20; max-width: 420px; }
+.toast { background: #1b2430; border: 1px solid var(--line2); border-left: 3px solid var(--accent); border-radius: 5px; padding: 8px 12px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.45); overflow-wrap: anywhere; }
+.toast.ok { border-left-color: var(--green); }
+.toast.bad { border-left-color: var(--red); }
+
+@media (max-width: 980px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  .feedcol { position: static; }
+  .feed { max-height: 60vh; }
+  .fields { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b>&#9650;</b> Alert Engine</div>
+  <div class="user">
+    <label for="user">User</label>
+    <input id="user" type="text" class="mono" placeholder="user id" autocomplete="off" spellcheck="false" maxlength="120">
+  </div>
+  <div class="status" aria-live="polite"><span id="dot" class="dot"></span><span id="status">connecting…</span></div>
+</header>
+
+<main>
+  <div class="col">
+    <section aria-labelledby="h-new">
+      <h2 id="h-new">New rule</h2>
+      <form class="body" id="form" novalidate>
+        <div class="templates" id="templates"><span class="muted">Start from</span></div>
+        <div class="fields">
+          <div class="field">
+            <label for="name">Name <span style="text-transform:none;letter-spacing:0">(optional)</span></label>
+            <input id="name" type="text" placeholder="e.g. BTC breakout" maxlength="200" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="symtext">Symbols</label>
+            <div class="chips" id="chips">
+              <input id="symtext" type="text" placeholder="BTC/USD, AAPL …  comma or space to add" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+        </div>
+        <span class="lbl">Fire when</span>
+        <div id="builder"></div>
+        <div class="summary">
+          <span id="kind" class="badge stream">stream</span>
+          <span id="summary" class="txt" aria-live="polite"></span>
+        </div>
+        <div id="hint" class="hint" hidden></div>
+        <details class="json" id="jsonbox">
+          <summary>Condition JSON <span class="muted">— editable, for deeply nested rules</span></summary>
+          <textarea id="json" spellcheck="false" aria-label="Condition JSON"></textarea>
+          <div id="jsonerr" class="err" hidden></div>
+        </details>
+        <div id="formerr" class="err formerr" role="alert" hidden></div>
+        <div class="actions">
+          <button class="primary" id="create" type="submit">Create rule</button>
+          <span class="muted"><kbd>Ctrl</kbd>/<kbd>&#8984;</kbd> + <kbd>Enter</kbd></span>
+        </div>
+      </form>
+    </section>
+
+    <section aria-labelledby="h-rules">
+      <h2 id="h-rules">Active rules <span class="count" id="rulecount"></span>
+        <span class="right"><button type="button" class="ghost small" id="reloadrules" title="Reload rules">Reload</button></span>
+      </h2>
+      <div id="rules"></div>
+    </section>
+  </div>
+
+  <div class="col feedcol">
+    <section aria-labelledby="h-feed">
+      <h2 id="h-feed">Fired alerts <span class="count" id="firecount"></span>
+        <span class="right"><input id="filter" type="text" placeholder="Filter symbol or rule" autocomplete="off" spellcheck="false" aria-label="Filter alerts"></span>
+      </h2>
+      <div id="feed" class="feed"></div>
+    </section>
+  </div>
+</main>
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+'use strict';
+
+// ---------- small helpers ----------
+const $ = (id) => document.getElementById(id);
+
+// el builds a DOM node. Text always goes in through textContent, never as markup.
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value == null || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key === 'fid') node.dataset.fid = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (key.startsWith('aria-') || key === 'list' || key === 'role') node.setAttribute(key, value);
+    else node[key] = value;
+  }
+  for (const kid of kids) if (kid != null) node.append(kid);
+  return node;
+}
+
+// keepFocus runs a re-render and puts the focus back on the control that had it.
+function keepFocus(container, render) {
+  const active = document.activeElement;
+  const fid = active && container.contains(active) ? active.dataset.fid : null;
+  render();
+  if (fid) {
+    for (const node of container.querySelectorAll('[data-fid]')) {
+      if (node.dataset.fid === fid) { node.focus(); break; }
+    }
+  }
+}
+
+function toast(message, kind) {
+  const node = el('div', { class: 'toast ' + (kind || ''), text: message });
+  $('toasts').append(node);
+  setTimeout(() => node.remove(), kind === 'bad' ? 7000 : 3500);
+}
+
+class ApiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+// api calls the engine and returns the decoded body; a failure carries the
+// server's own {"error": ...} text.
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (_) {
+    throw new ApiError(0, 'Cannot reach the server');
+  }
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (_) { /* not JSON */ }
+  if (!res.ok) throw new ApiError(res.status, data && typeof data.error === 'string' ? data.error : 'HTTP ' + res.status);
+  return data;
+}
+
+const userPath = () => '/users/' + encodeURIComponent(state.user);
+
+function fmtNum(v) {
+  if (typeof v !== 'number' || !isFinite(v)) return '?';
+  return String(+v.toPrecision(8));
+}
+const pad = (n, w) => String(n).padStart(w || 2, '0');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function fmtTime(iso, withMs) {
+  const d = new Date(iso);
+  if (isNaN(d)) return String(iso);
+  let out = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  if (withMs) out += '.' + pad(d.getMilliseconds(), 3);
+  if (d.toDateString() !== new Date().toDateString()) out = MONTHS[d.getMonth()] + ' ' + d.getDate() + ' ' + out;
+  return out;
+}
+function fmtLatency(ms) {
+  if (!isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return Math.round(ms) + ' ms';
+  if (ms < 60e3) return (ms / 1000).toFixed(2) + ' s';
+  if (ms < 3600e3) return (ms / 60e3).toFixed(1) + ' min';
+  if (ms < 48 * 3600e3) return (ms / 3600e3).toFixed(1) + ' h';
+  return Math.round(ms / 86400e3) + ' d';
+}
+
+// ---------- condition grammar ----------
+const OPS = { gt: '>', gte: '≥', lt: '<', lte: '≤', crosses_above: 'crosses above', crosses_below: 'crosses below' };
+const INTERVALS = ['1min', '5min', '1h', '1day'];
+const IND = {
+  sma: { params: [{ k: 'time_period', label: 'period', d: 9 }] },
+  ema: { params: [{ k: 'time_period', label: 'period', d: 9 }] },
+  rsi: { params: [{ k: 'time_period', label: 'period', d: 14 }] },
+  roc: { params: [{ k: 'time_period', label: 'period', d: 9 }] },
+  macd: { params: [
+    { k: 'fast_period', label: 'fast', d: 12 }, { k: 'slow_period', label: 'slow', d: 26 }, { k: 'signal_period', label: 'signal', d: 9 },
+    { k: 'output', label: 'line', d: 'macd', choices: ['macd', 'macd_signal', 'macd_hist'] }] },
+  bbands: { params: [
+    { k: 'time_period', label: 'period', d: 20 }, { k: 'sd', label: 'sd', d: 2, float: true },
+    { k: 'output', label: 'band', d: 'middle_band', choices: ['upper_band', 'middle_band', 'lower_band'] }] },
+};
+const FIELD_HINTS = [
+  'earnings.earnings.0.surprise_prc', 'earnings.earnings.0.eps_actual', 'earnings.earnings.0.eps_estimate',
+  'statistics.statistics.valuations_metrics.trailing_pe', 'statistics.statistics.valuations_metrics.market_capitalization',
+];
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// describeOperand and describe turn condition JSON of any depth into words.
+function describeOperand(o) {
+  if (!isObj(o)) return '?';
+  if ('price' in o) return 'price';
+  if ('value' in o) return typeof o.value === 'number' ? fmtNum(o.value) : '?';
+  if ('field' in o) return typeof o.field === 'string' && o.field ? o.field : '?';
+  if ('indicator' in o && isObj(o.indicator)) {
+    const ind = o.indicator;
+    const name = String(ind.name || '?');
+    const spec = IND[name] ? IND[name].params.map((p) => p.k) : [];
+    const keys = Object.keys(ind).filter((k) => k !== 'name' && k !== 'interval' && k !== 'output');
+    keys.sort((a, b) => (spec.indexOf(a) + 1 || 99) - (spec.indexOf(b) + 1 || 99) || a.localeCompare(b));
+    const args = keys.map((k) => (/period$/.test(k) ? String(ind[k]) : k + '=' + ind[k]));
+    args.push(String(ind.interval || '?'));
+    let text = name.toUpperCase() + '(' + args.join(', ') + ')';
+    if (ind.output) text += ' ' + String(ind.output).replace(/^macd_?/, '').replace(/_band$/, '') ;
+    return text.replace(/ $/, '');
+  }
+  return '?';
+}
+function describe(c, nested) {
+  if (!isObj(c)) return '?';
+  for (const kind of ['all', 'any']) {
+    if (Array.isArray(c[kind])) {
+      if (c[kind].length === 0) return '?';
+      const text = c[kind].map((child) => describe(child, true)).join(kind === 'all' ? ' AND ' : ' OR ');
+      return nested && c[kind].length > 1 ? '(' + text + ')' : text;
+    }
+  }
+  if ('left' in c || 'op' in c || 'right' in c) {
+    return describeOperand(c.left) + ' ' + (OPS[c.op] || String(c.op || '?')) + ' ' + describeOperand(c.right);
+  }
+  return '?';
+}
+// classify says how the engine will run the condition: on the stream, or daily.
+function classify(c) {
+  const seen = { daily: false, intraday: false, field: false };
+  (function walk(node) {
+    if (!isObj(node)) return;
+    for (const kind of ['all', 'any']) if (Array.isArray(node[kind])) node[kind].forEach(walk);
+    for (const side of [node.left, node.right]) {
+      if (!isObj(side)) continue;
+      if ('field' in side) seen.field = true;
+      if (isObj(side.indicator)) { if (side.indicator.interval === '1day') seen.daily = true; else seen.intraday = true; }
+    }
+  })(c);
+  if ((seen.daily || seen.field) && seen.intraday) return 'mixed';
+  return seen.daily || seen.field ? 'daily' : 'stream';
+}
+// prettyKey turns an alert value key such as "rsi:5min:time_period=14" into RSI(14, 5min).
+function prettyKey(key) {
+  const parts = String(key).split(':');
+  if (parts.length < 2 || !IND[parts[0]] || !INTERVALS.includes(parts[1])) return String(key);
+  const ind = { name: parts[0], interval: parts[1] };
+  for (const part of parts.slice(2)) {
+    const at = part.indexOf('=');
+    if (at < 1) return String(key);
+    ind[part.slice(0, at)] = part.slice(at + 1);
+  }
+  return describeOperand({ indicator: ind });
+}
+
+// ---------- rule form: state ----------
+let nextId = 1;
+function operand(kind, extra) {
+  return Object.assign({ kind, value: '', name: 'rsi', interval: '5min', params: { time_period: '14' }, field: '' }, extra);
+}
+function newRow() { return { id: nextId++, type: 'row', left: operand('price'), op: 'gt', right: operand('value') }; }
+function newGroup(mode) { return { id: nextId++, type: 'group', mode, items: [newRow()] }; }
+
+const form = {
+  symbols: [],
+  root: { id: 0, type: 'group', mode: 'all', items: [newRow()] },
+  raw: null,        // condition typed as JSON; sent as is until the builder is touched again
+  detached: false,  // the JSON is beyond what the builder can show
+  jsonError: '',
+  busy: false,
+};
+
+function numOrNull(text) {
+  const t = String(text).trim();
+  return t !== '' && isFinite(Number(t)) ? Number(t) : null;
+}
+function operandJSON(o) {
+  if (o.kind === 'price') return { price: {} };
+  if (o.kind === 'value') return { value: numOrNull(o.value) };
+  if (o.kind === 'field') return { field: o.field.trim() };
+  const ind = { name: o.name, interval: o.interval };
+  for (const p of IND[o.name].params) {
+    const v = o.params[p.k];
+    if (v == null || String(v).trim() === '') continue; // left empty: the engine's default
+    ind[p.k] = p.choices ? v : (numOrNull(v) === null ? v : numOrNull(v));
+  }
+  return { indicator: ind };
+}
+function nodeJSON(n) {
+  if (n.type === 'group') return { [n.mode]: n.items.map(nodeJSON) };
+  return { left: operandJSON(n.left), op: n.op, right: operandJSON(n.right) };
+}
+function builderJSON() {
+  const root = form.root;
+  return root.items.length === 1 && root.items[0].type === 'row' ? nodeJSON(root.items[0]) : nodeJSON(root);
+}
+function currentCondition() { return form.raw !== null ? form.raw : builderJSON(); }
+
+// fromJSON loads a condition into the builder, or throws when the builder
+// cannot show it exactly (deeper nesting, unknown operands or parameters).
+function operandFromJSON(o) {
+  if (!isObj(o) || Object.keys(o).length !== 1) throw new Error('operand');
+  if ('price' in o) return operand('price');
+  if ('value' in o && typeof o.value === 'number') return operand('value', { value: String(o.value) });
+  if ('field' in o && typeof o.field === 'string') return operand('field', { field: o.field });
+  const ind = o.indicator;
+  if (!isObj(ind) || !IND[ind.name] || !INTERVALS.includes(ind.interval)) throw new Error('indicator');
+  const params = {};
+  for (const [k, v] of Object.entries(ind)) {
+    if (k === 'name' || k === 'interval') continue;
+    const spec = IND[ind.name].params.find((p) => p.k === k);
+    if (!spec || (spec.choices ? !spec.choices.includes(v) : typeof v !== 'number')) throw new Error('param');
+    params[k] = String(v);
+  }
+  return operand('indicator', { name: ind.name, interval: ind.interval, params });
+}
+function rowFromJSON(c) {
+  if (!isObj(c) || Object.keys(c).sort().join() !== 'left,op,right' || !OPS[c.op]) throw new Error('row');
+  return { id: nextId++, type: 'row', left: operandFromJSON(c.left), op: c.op, right: operandFromJSON(c.right) };
+}
+function groupFromJSON(c, depth) {
+  const keys = isObj(c) ? Object.keys(c) : [];
+  if (keys.length === 1 && (keys[0] === 'all' || keys[0] === 'any') && Array.isArray(c[keys[0]]) && c[keys[0]].length > 0) {
+    if (depth > 1) throw new Error('depth');
+    return { id: nextId++, type: 'group', mode: keys[0], items: c[keys[0]].map((child) => groupFromJSON(child, depth + 1)) };
+  }
+  return rowFromJSON(c);
+}
+function fromJSON(c) {
+  const node = groupFromJSON(c, 0);
+  const root = node.type === 'group' ? node : { type: 'group', mode: 'all', items: [node] };
+  root.id = 0;
+  return root;
+}
+
+// ---------- rule form: builder ----------
+function touched(structural) {
+  form.raw = null;
+  form.detached = false;
+  form.jsonError = '';
+  if (structural) renderBuilder();
+  syncPreview();
+}
+function selectOf(options, value, onPick, fid, label) {
+  const node = el('select', { fid, 'aria-label': label, onchange: (e) => onPick(e.target.value) });
+  for (const [v, text] of options) node.append(el('option', { value: v, text }));
+  node.value = value;
+  return node;
+}
+function operandEditor(o, fid, side) {
+  const box = el('span', { class: 'opnd' });
+  box.append(selectOf([['price', 'Price'], ['value', 'Value'], ['indicator', 'Indicator'], ['field', 'Field']], o.kind,
+    (v) => { o.kind = v; touched(true); }, fid + ':kind', side + ' operand'));
+  if (o.kind === 'value') {
+    box.append(el('input', { type: 'number', step: 'any', value: o.value, placeholder: 'level', fid: fid + ':value', 'aria-label': side + ' value',
+      oninput: (e) => { o.value = e.target.value; e.target.classList.remove('bad'); touched(false); } }));
+  } else if (o.kind === 'field') {
+    box.append(el('input', { type: 'text', class: 'fld', value: o.field, placeholder: 'endpoint.path, e.g. earnings.earnings.0.surprise_prc',
+      list: 'fieldhints', spellcheck: false, autocomplete: 'off', fid: fid + ':field', 'aria-label': side + ' field',
+      oninput: (e) => { o.field = e.target.value; e.target.classList.remove('bad'); touched(false); } }));
+  } else if (o.kind === 'indicator') {
+    box.append(selectOf(Object.keys(IND).map((n) => [n, n.toUpperCase()]), o.name, (v) => {
+      o.name = v;
+      const first = IND[v].params[0];
+      o.params = first.k === 'time_period' ? { time_period: String(first.d) } : {};
+      touched(true);
+    }, fid + ':name', side + ' indicator'));
+    for (const p of IND[o.name].params) {
+      const wrap = el('label', { class: 'p' }, p.label);
+      if (p.choices) {
+        wrap.append(selectOf(p.choices.map((c) => [c, c.replace(/_/g, ' ')]), o.params[p.k] || p.d,
+          (v) => { o.params[p.k] = v; touched(false); }, fid + ':' + p.k, p.label));
+      } else {
+        wrap.append(el('input', { type: 'number', class: 'per', min: p.float ? 0 : 1, step: p.float ? 'any' : 1, value: o.params[p.k] || '',
+          placeholder: String(p.d), fid: fid + ':' + p.k, 'aria-label': p.label,
+          oninput: (e) => { o.params[p.k] = e.target.value; touched(false); } }));
+      }
+      box.append(wrap);
+    }
+    box.append(selectOf(INTERVALS.map((i) => [i, i]), o.interval, (v) => { o.interval = v; touched(false); }, fid + ':interval', side + ' interval'));
+  }
+  return box;
+}
+function rowEditor(row, parent) {
+  const fid = 'r' + row.id;
+  const canRemove = parent.items.length > 1 || parent !== form.root;
+  return el('div', { class: 'row' },
+    operandEditor(row.left, fid + ':l', 'Left'),
+    selectOf(Object.entries(OPS), row.op, (v) => { row.op = v; touched(false); }, fid + ':op', 'Operator'),
+    operandEditor(row.right, fid + ':r', 'Right'),
+    canRemove ? el('button', { type: 'button', class: 'ghost', text: '✕', title: 'Remove condition', 'aria-label': 'Remove condition', fid: fid + ':rm',
+      onclick: () => {
+        parent.items.splice(parent.items.indexOf(row), 1);
+        if (parent.items.length === 0) form.root.items.splice(form.root.items.indexOf(parent), 1);
+        if (form.root.items.length === 0) form.root.items.push(newRow());
+        touched(true);
+      } }) : null);
+}
+function groupEditor(group, top) {
+  const fid = 'g' + group.id;
+  const mode = (m) => el('button', { type: 'button', text: m.toUpperCase(), 'aria-pressed': String(group.mode === m), fid: fid + ':' + m,
+    onclick: () => { group.mode = m; touched(true); } });
+  const box = el('div', { class: 'grp ' + (top ? 'top' : 'nested') });
+  box.append(el('div', { class: 'grp-head' },
+    el('span', { class: 'seg', role: 'group', 'aria-label': 'Combine with' }, mode('all'), mode('any')),
+    el('span', { class: 'muted', text: group.mode === 'all' ? 'every line must hold' : 'at least one line must hold' })));
+  for (const item of group.items) box.append(item.type === 'group' ? groupEditor(item, false) : rowEditor(item, group));
+  const foot = el('div', { class: 'grp-foot' },
+    el('button', { type: 'button', class: 'small', text: '+ Condition', fid: fid + ':add',
+      onclick: () => { const row = newRow(); group.items.push(row); touched(true); focusFid('r' + row.id + ':l:kind'); } }));
+  if (top) {
+    foot.append(el('button', { type: 'button', class: 'small', text: '+ Group', title: 'Add a nested ALL/ANY group', fid: fid + ':grp',
+      onclick: () => { const g = newGroup(group.mode === 'all' ? 'any' : 'all'); g.items.push(newRow()); group.items.push(g); touched(true); } }));
+  } else {
+    foot.append(el('button', { type: 'button', class: 'ghost small', text: 'Remove group', fid: fid + ':rmg',
+      onclick: () => {
+        form.root.items.splice(form.root.items.indexOf(group), 1);
+        if (form.root.items.length === 0) form.root.items.push(newRow());
+        touched(true);
+      } }));
+  }
+  box.append(foot);
+  return box;
+}
+function focusFid(fid) {
+  for (const node of $('builder').querySelectorAll('[data-fid]')) if (node.dataset.fid === fid) { node.focus(); return node; }
+  return null;
+}
+function renderBuilder() {
+  const box = $('builder');
+  keepFocus(box, () => {
+    if (form.detached) {
+      box.replaceChildren(el('div', { class: 'detached' },
+        el('span', { text: 'This condition is edited as JSON below — it is nested deeper or uses options the visual builder does not show.' }),
+        el('button', { type: 'button', class: 'small', text: 'Back to the builder', onclick: () => touched(true) })));
+      return;
+    }
+    box.replaceChildren(groupEditor(form.root, true));
+  });
+}
+
+// syncPreview refreshes the readable summary, the stream/daily badge and the JSON.
+function syncPreview() {
+  const cond = currentCondition();
+  const symbols = form.symbols.length ? form.symbols.join(', ') : 'symbols?';
+  $('summary').textContent = form.jsonError ? 'Fix the JSON below to continue' : symbols + ': ' + describe(cond);
+  const kind = classify(cond);
+  const badge = $('kind');
+  badge.className = 'badge ' + kind;
+  badge.textContent = kind === 'mixed' ? 'invalid mix' : kind;
+  badge.title = kind === 'stream' ? 'Checked on every tick of the live stream' :
+    kind === 'daily' ? 'Checked once a day when the daily candle closes' : '';
+  const hint = $('hint');
+  hint.hidden = kind !== 'mixed';
+  hint.textContent = kind === 'mixed' ? 'Daily (1day or field) and intraday indicators cannot share a rule — the engine will reject it.' : '';
+  const area = $('json');
+  if (form.raw === null && document.activeElement !== area) area.value = JSON.stringify(cond, null, 2);
+  const jsonErr = $('jsonerr');
+  jsonErr.hidden = !form.jsonError;
+  jsonErr.textContent = form.jsonError;
+  showFormError('');
+}
+function showFormError(message) {
+  const box = $('formerr');
+  box.hidden = !message;
+  box.textContent = message;
+}
+
+function onJSONInput() {
+  const area = $('json');
+  let parsed;
+  try { parsed = JSON.parse(area.value); } catch (e) {
+    form.jsonError = 'Not valid JSON yet: ' + e.message;
+    syncPreview();
+    return;
+  }
+  form.jsonError = '';
+  // A whole rule pasted in: take its name and symbols too.
+  if (isObj(parsed) && 'condition' in parsed) {
+    if (typeof parsed.name === 'string') $('name').value = parsed.name;
+    if (Array.isArray(parsed.symbols)) { form.symbols = []; addSymbols(parsed.symbols.join(' ')); }
+    parsed = parsed.condition;
+  }
+  form.raw = parsed;
+  try { form.root = fromJSON(parsed); form.detached = false; } catch (_) { form.detached = true; }
+  renderBuilder();
+  syncPreview();
+}
+
+// ---------- rule form: symbols ----------
+function addSymbols(text) {
+  for (const part of String(text).split(/[\s,;]+/)) {
+    const symbol = part.trim().toUpperCase();
+    if (symbol && !form.symbols.includes(symbol)) form.symbols.push(symbol);
+  }
+  renderChips();
+}
+function renderChips() {
+  const box = $('chips');
+  const input = $('symtext');
+  box.querySelectorAll('.chip').forEach((chip) => chip.remove());
+  for (const symbol of form.symbols) {
+    box.insertBefore(el('span', { class: 'chip' }, symbol,
+      el('button', { type: 'button', text: '✕', title: 'Remove ' + symbol, 'aria-label': 'Remove ' + symbol,
+        onclick: () => { form.symbols = form.symbols.filter((s) => s !== symbol); renderChips(); input.focus(); } })), input);
+  }
+  input.placeholder = form.symbols.length ? 'add…' : 'BTC/USD, AAPL …  comma or space to add';
+  box.classList.remove('bad');
+  syncPreview();
+}
+function commitSymbolText() {
+  const input = $('symtext');
+  if (input.value.trim()) { const text = input.value; input.value = ''; addSymbols(text); }
+}
+
+// ---------- rule form: templates and submit ----------
+const TEMPLATES = [
+  { label: 'Price crosses level', name: 'Price breakout',
+    cond: { left: { price: {} }, op: 'crosses_above', right: { value: 50000 } }, focus: 'r:value' },
+  { label: 'RSI oversold', name: 'RSI oversold',
+    cond: { left: { indicator: { name: 'rsi', interval: '5min', time_period: 14 } }, op: 'lt', right: { value: 30 } } },
+  { label: 'Price crosses SMA', name: 'Price above SMA',
+    cond: { left: { price: {} }, op: 'crosses_above', right: { indicator: { name: 'sma', interval: '5min', time_period: 20 } } } },
+  { label: 'Dip in uptrend', name: 'Oversold dip in uptrend',
+    cond: { all: [
+      { left: { indicator: { name: 'rsi', interval: '5min', time_period: 14 } }, op: 'lt', right: { value: 35 } },
+      { left: { price: {} }, op: 'gt', right: { indicator: { name: 'ema', interval: '1h', time_period: 50 } } }] } },
+  { label: 'Golden cross (daily)', name: 'Golden cross',
+    cond: { left: { indicator: { name: 'sma', interval: '1day', time_period: 50 } }, op: 'crosses_above',
+      right: { indicator: { name: 'sma', interval: '1day', time_period: 200 } } } },
+  { label: 'Earnings surprise', name: 'Earnings beat',
+    cond: { left: { field: 'earnings.earnings.0.surprise_prc' }, op: 'gt', right: { value: 5 } } },
+];
+let templateName = '';
+function applyTemplate(t) {
+  form.root = fromJSON(t.cond);
+  const name = $('name');
+  if (!name.value.trim() || name.value === templateName) { name.value = t.name; templateName = t.name; }
+  touched(true);
+  if (!form.symbols.length && !$('symtext').value.trim()) { $('symtext').focus(); return; }
+  const first = form.root.items[0];
+  const value = t.focus && first.type === 'row' ? focusFid('r' + first.id + ':' + t.focus) : null;
+  if (value) value.select(); else $('create').focus();
+}
+
+// problems finds what the builder still needs before the rule can be sent.
+function builderProblem() {
+  let found = null;
+  (function walk(node) {
+    if (found) return;
+    if (node.type === 'group') { node.items.forEach(walk); return; }
+    for (const [side, o] of [['l', node.left], ['r', node.right]]) {
+      if (found) return;
+      if (o.kind === 'value' && numOrNull(o.value) === null) found = { fid: 'r' + node.id + ':' + side + ':value', message: 'Enter a number for the highlighted value.' };
+      if (o.kind === 'field' && !o.field.trim()) found = { fid: 'r' + node.id + ':' + side + ':field', message: 'Enter a field such as earnings.earnings.0.surprise_prc.' };
+    }
+  })(form.root);
+  return found;
+}
+
+async function createRule() {
+  if (form.busy) return;
+  commitSymbolText();
+  if (!state.user) { showFormError('Enter a user id at the top first.'); $('user').focus(); return; }
+  if (!form.symbols.length) {
+    showFormError('Add at least one symbol.');
+    $('chips').classList.add('bad');
+    $('symtext').focus();
+    return;
+  }
+  if (form.jsonError) { showFormError(form.jsonError); $('jsonbox').open = true; $('json').focus(); return; }
+  if (form.raw === null) {
+    const problem = builderProblem();
+    if (problem) {
+      showFormError(problem.message);
+      const node = focusFid(problem.fid);
+      if (node) node.classList.add('bad');
+      return;
+    }
+  }
+  const condition = currentCondition();
+  const typed = $('name').value.trim();
+  const body = { name: typed, symbols: form.symbols.slice(), condition };
+  const user = state.user;
+  form.busy = true;
+  $('create').disabled = true;
+  $('create').textContent = 'Creating…';
+  try {
+    const created = await api('POST', userPath() + '/rules', body);
+    if (user !== state.user) return;
+    toast('Rule created: ' + (typed || describe(condition)), 'ok');
+    $('name').value = '';
+    templateName = '';
+    state.flashRule = created && created.rule_id;
+    await loadRules();
+  } catch (e) {
+    // The engine explains exactly what is wrong with a rule; show it as is.
+    showFormError(e.message);
+  } finally {
+    form.busy = false;
+    $('create').disabled = false;
+    $('create').textContent = 'Create rule';
+  }
+}
+
+// ---------- rules and alerts: state ----------
+const MAX_FEED = 500;
+const FRESH_MS = 8000;
+const state = {
+  user: '', gen: 0,
+  rules: null, rulesError: '', flashRule: null,
+  armed: null, armTimer: 0, deleting: new Set(),
+  backtests: new Map(),             // rule_id -> {status, alerts, error}
+  fires: [], seen: new Set(), since: '', loaded: false, feedError: '', polling: false,
+  stats: new Map(),                 // rule_id -> {count, last}
+  filter: '', unread: 0,
+};
+const ruleById = (id) => (state.rules || []).find((r) => r.rule_id === id);
+const ruleTitle = (rule) => rule.name || describe(rule.condition);
+
+function setUser(value) {
+  const user = value.trim();
+  if (user === state.user) return;
+  state.user = user;
+  state.gen++;
+  try { localStorage.setItem('alertengine.user', user); } catch (_) { /* storage is optional */ }
+  Object.assign(state, { rules: null, rulesError: '', flashRule: null, armed: null, fires: [], since: '', loaded: false,
+    feedError: '', polling: false, unread: 0 });
+  state.deleting.clear(); state.backtests.clear(); state.seen.clear(); state.stats.clear();
+  renderRules();
+  renderFeed();
+  setStatus();
+  if (user) { loadRules(); pollAlerts(); }
+}
+
+function setStatus() {
+  const dot = $('dot');
+  const text = $('status');
+  if (!state.user) { dot.className = 'dot'; text.textContent = 'no user'; return; }
+  if (state.feedError) { dot.className = 'dot down'; text.textContent = state.feedError + ' — retrying'; return; }
+  if (!state.loaded) { dot.className = 'dot'; text.textContent = 'connecting…'; return; }
+  dot.className = 'dot live';
+  text.textContent = 'live · updated ' + fmtTime(new Date().toISOString());
+}
+
+// ---------- rules ----------
+async function loadRules() {
+  if (!state.user) return;
+  const gen = state.gen;
+  try {
+    const data = await api('GET', userPath() + '/rules');
+    if (gen !== state.gen) return;
+    const rules = Array.isArray(data && data.rules) ? data.rules : [];
+    const changed = JSON.stringify(rules) !== JSON.stringify(state.rules) || state.rulesError;
+    state.rules = rules;
+    state.rulesError = '';
+    if (changed) { renderRules(); renderFeed(); }
+  } catch (e) {
+    if (gen !== state.gen) return;
+    state.rulesError = e.message;
+    renderRules();
+  }
+}
+
+function armDelete(rule) {
+  clearTimeout(state.armTimer);
+  if (state.armed !== rule.rule_id) {
+    state.armed = rule.rule_id;
+    state.armTimer = setTimeout(() => { state.armed = null; renderRules(); }, 4000);
+    renderRules();
+    return;
+  }
+  state.armed = null;
+  deleteRule(rule);
+}
+async function deleteRule(rule) {
+  const gen = state.gen;
+  state.deleting.add(rule.rule_id);
+  renderRules();
+  try {
+    await api('DELETE', userPath() + '/rules/' + encodeURIComponent(rule.rule_id));
+  } catch (e) {
+    if (gen !== state.gen) return;
+    if (e.status !== 404) { // 404: someone already removed it, which is what was asked for
+      state.deleting.delete(rule.rule_id);
+      renderRules();
+      toast('Could not delete the rule: ' + e.message, 'bad');
+      return;
+    }
+  }
+  if (gen !== state.gen) return;
+  state.deleting.delete(rule.rule_id);
+  state.backtests.delete(rule.rule_id);
+  state.rules = (state.rules || []).filter((r) => r.rule_id !== rule.rule_id);
+  renderRules();
+  renderFeed();
+  toast('Rule deleted: ' + ruleTitle(rule), 'ok');
+}
+
+async function runBacktest(rule) {
+  const gen = state.gen;
+  state.backtests.set(rule.rule_id, { status: 'loading' });
+  renderRules();
+  let result;
+  try {
+    const data = await api('GET', userPath() + '/rules/' + encodeURIComponent(rule.rule_id) + '/backtest?days=30');
+    result = { status: 'ok', alerts: Array.isArray(data && data.alerts) ? data.alerts : [] };
+  } catch (e) {
+    result = { status: 'error', error: e.message };
+  }
+  if (gen !== state.gen || !state.backtests.has(rule.rule_id)) return;
+  state.backtests.set(rule.rule_id, result);
+  renderRules();
+}
+
+function valuesText(values) {
+  if (!isObj(values)) return '';
+  return Object.keys(values).sort((a, b) => (a === 'price' ? -1 : b === 'price' ? 1 : a.localeCompare(b)))
+    .map((k) => prettyKey(k) + ' ' + (typeof values[k] === 'number' ? fmtNum(values[k]) : String(values[k]))).join(' · ');
+}
+
+function backtestBox(rule, bt) {
+  const close = el('button', { type: 'button', class: 'ghost small', text: '✕', title: 'Hide backtest', 'aria-label': 'Hide backtest', fid: rule.rule_id + ':btx',
+    onclick: () => { state.backtests.delete(rule.rule_id); renderRules(); } });
+  const box = el('div', { class: 'bt' });
+  if (bt.status === 'loading') {
+    box.append(el('div', { class: 'bt-head' }, el('span', { class: 'muted', text: 'Replaying the last 30 trading days…' })));
+  } else if (bt.status === 'error') {
+    box.append(el('div', { class: 'bt-head' }, el('span', { class: 'err', text: 'Backtest failed: ' + bt.error }), close));
+  } else if (bt.alerts.length === 0) {
+    box.append(el('div', { class: 'bt-head' }, el('span', { text: 'Backtest 30d: would not have fired.' }), close));
+  } else {
+    const n = bt.alerts.length;
+    box.append(el('div', { class: 'bt-head' },
+      el('span', { text: 'Backtest 30d: would have fired ' + n + (n === 1 ? ' time' : ' times') }), close));
+    const list = el('div', { class: 'bt-list' });
+    const sorted = bt.alerts.slice().sort((a, b) => String(b.triggered_at).localeCompare(String(a.triggered_at)));
+    for (const a of sorted) {
+      list.append(el('span', { class: 'bt-item', title: valuesText(a.values) },
+        String(a.triggered_at) + ' ', el('span', { class: 's', text: String(a.symbol) })));
+    }
+    box.append(list);
+  }
+  return box;
+}
+
+function renderRules() {
+  const box = $('rules');
+  $('rulecount').textContent = state.rules ? String(state.rules.length) : '';
+  keepFocus(box, () => {
+    box.replaceChildren();
+    if (!state.user) {
+      box.append(el('div', { class: 'empty' }, el('strong', { text: 'No user selected' }), 'Enter a user id at the top to see its rules.'));
+      return;
+    }
+    if (state.rulesError) {
+      box.append(el('div', { class: 'empty' }, el('strong', { class: 'err', text: 'Could not load rules' }),
+        el('div', { class: 'err', text: state.rulesError }),
+        el('div', { style: 'margin-top:8px' }, el('button', { type: 'button', text: 'Retry', onclick: loadRules }))));
+      if (!state.rules) return;
+    }
+    if (!state.rules) { box.append(el('div', { class: 'empty', text: 'Loading rules…' })); return; }
+    if (state.rules.length === 0) {
+      box.append(el('div', { class: 'empty' }, el('strong', { text: 'No active rules yet' }),
+        'Pick a template above, add a symbol and press Create rule.'));
+      return;
+    }
+    for (const rule of state.rules.slice().reverse()) {
+      const kind = classify(rule.condition);
+      const stat = state.stats.get(rule.rule_id);
+      const deleting = state.deleting.has(rule.rule_id);
+      const armed = state.armed === rule.rule_id;
+      const bt = state.backtests.get(rule.rule_id);
+      const syms = el('span', { class: 'syms' });
+      for (const s of rule.symbols || []) syms.append(el('span', { class: 'sym', text: s }));
+      const card = el('div', { class: 'rule' + (state.flashRule === rule.rule_id ? ' flash' : '') },
+        el('div', { class: 'rule-top' },
+          el('span', { class: 'rule-name' + (rule.name ? '' : ' auto'), text: ruleTitle(rule), title: rule.rule_id }),
+          el('span', { class: 'badge ' + (kind === 'daily' ? 'daily' : 'stream'), text: kind === 'daily' ? 'daily' : 'stream',
+            title: kind === 'daily' ? 'Checked once a day when the daily candle closes' : 'Checked on every tick of the live stream' }),
+          syms,
+          el('span', { class: 'acts' },
+            el('button', { type: 'button', class: 'small', text: bt && bt.status === 'loading' ? 'Backtesting…' : 'Backtest 30d',
+              disabled: (bt && bt.status === 'loading') || deleting, fid: rule.rule_id + ':bt',
+              title: 'Replay the last 30 trading days on daily candles', onclick: () => runBacktest(rule) }),
+            el('button', { type: 'button', class: 'small danger' + (armed ? ' armed' : ''), disabled: deleting, fid: rule.rule_id + ':del',
+              text: deleting ? 'Deleting…' : armed ? 'Click again to delete' : 'Delete', onclick: () => armDelete(rule) }))),
+        rule.name ? el('div', { class: 'rule-cond', text: describe(rule.condition) }) : null,
+        el('div', { class: 'rule-meta' }, stat
+          ? el('span', { class: 'hot', text: 'fired ' + stat.count + '× · last ' + fmtTime(stat.last) })
+          : el('span', { text: state.loaded ? 'not fired yet' : '' })));
+      if (bt) card.append(backtestBox(rule, bt));
+      box.append(card);
+    }
+    state.flashRule = null;
+  });
+}
+
+// ---------- alerts feed ----------
+async function pollAlerts() {
+  if (!state.user || state.polling) return;
+  const gen = state.gen;
+  state.polling = true;
+  try {
+    // Ask again for the last few seconds: an alert saved a moment late must
+    // not slip between two polls. Duplicates are dropped by alert_id.
+    let since = state.since ? new Date(Date.parse(state.since) - 3000).toISOString() : '';
+    const limit = 1000;
+    const fresh = [];
+    for (let page = 0; page < 50; page++) {
+      const data = await api('GET', userPath() + '/alerts?limit=' + limit + (since ? '&since=' + encodeURIComponent(since) : ''));
+      if (gen !== state.gen) return;
+      const batch = Array.isArray(data && data.alerts) ? data.alerts : [];
+      for (const a of batch) {
+        if (state.seen.has(a.alert_id)) continue;
+        state.seen.add(a.alert_id);
+        a.freshAt = state.loaded ? Date.now() : 0;
+        fresh.push(a);
+        const stat = state.stats.get(a.rule_id) || { count: 0, last: '' };
+        stat.count++;
+        if (!stat.last || Date.parse(a.triggered_at) > Date.parse(stat.last)) stat.last = a.triggered_at;
+        state.stats.set(a.rule_id, stat);
+        if (!state.since || Date.parse(a.detected_at) > Date.parse(state.since)) state.since = a.detected_at;
+      }
+      if (batch.length < limit) break;
+      const last = batch[batch.length - 1].detected_at;
+      if (last === since) break;
+      since = last;
+    }
+    const first = !state.loaded;
+    const recovered = !!state.feedError;
+    state.loaded = true;
+    state.feedError = '';
+    if (fresh.length) {
+      state.fires = fresh.concat(state.fires)
+        .sort((a, b) => Date.parse(b.detected_at) - Date.parse(a.detected_at)).slice(0, MAX_FEED);
+      if (!first && document.hidden) { state.unread += fresh.length; document.title = '(' + state.unread + ') Alert Engine'; }
+      // An alert for a rule this page has not seen yet: another tab made it.
+      if (fresh.some((a) => !ruleById(a.rule_id)) && !first) loadRules();
+    }
+    if (fresh.length || first || recovered) { renderFeed(); renderRules(); }
+    setStatus();
+  } catch (e) {
+    if (gen !== state.gen) return;
+    const was = state.feedError;
+    state.feedError = e.message;
+    setStatus();
+    if (!was) renderFeed();
+  } finally {
+    if (gen === state.gen) state.polling = false;
+  }
+}
+
+function fireRow(a, now) {
+  const rule = ruleById(a.rule_id);
+  const latency = Date.parse(a.detected_at) - Date.parse(a.triggered_at);
+  const age = now - a.freshAt;
+  const isFresh = a.freshAt > 0 && age < FRESH_MS;
+  const row = el('div', { class: 'fire' + (isFresh ? ' fresh' : '') });
+  const top = el('div', { class: 'fire-top' },
+    el('span', { class: 'fire-time', text: fmtTime(a.triggered_at, true),
+      title: 'triggered ' + a.triggered_at + '\ndetected ' + a.detected_at }),
+    el('span', { class: 'fire-sym', text: a.symbol }),
+    el('span', { class: 'fire-rule' + (rule ? '' : ' gone'), text: rule ? ruleTitle(rule) : 'deleted rule ' + a.rule_id,
+      title: rule ? describe(rule.condition) : a.rule_id }));
+  if (isFresh) {
+    // Negative delays resume the fade where it was, so a re-render does not restart it.
+    row.style.animationDelay = '-' + age + 'ms';
+    const tag = el('span', { class: 'newtag', text: 'NEW' });
+    tag.style.animationDelay = '-' + age + 'ms';
+    top.append(tag);
+  }
+  top.append(el('span', { class: 'fire-lat' + (latency >= 0 && latency < 1000 ? ' fast' : ''), text: fmtLatency(latency),
+    title: latency < 0 ? 'The tick is stamped later than the moment it was detected (simulated time)' : 'Detection latency: detected − triggered' }));
+  row.append(top);
+  if (isObj(a.values) && Object.keys(a.values).length) {
+    const vals = el('div', { class: 'fire-vals' });
+    const keys = Object.keys(a.values).sort((x, y) => (x === 'price' ? -1 : y === 'price' ? 1 : x.localeCompare(y)));
+    keys.forEach((k, i) => {
+      if (i) vals.append(' · ');
+      vals.append(prettyKey(k) + ' ', el('b', { text: typeof a.values[k] === 'number' ? fmtNum(a.values[k]) : String(a.values[k]) }));
+    });
+    row.append(vals);
+  }
+  return row;
+}
+
+function renderFeed() {
+  const box = $('feed');
+  const total = state.seen.size;
+  $('firecount').textContent = state.loaded ? String(total) : '';
+  box.replaceChildren();
+  if (!state.user) {
+    box.append(el('div', { class: 'empty' }, el('strong', { text: 'No user selected' }), 'Enter a user id at the top to watch its alerts.'));
+    return;
+  }
+  if (state.feedError) {
+    box.append(el('div', { class: 'empty' }, el('strong', { class: 'err', text: 'Alerts feed is not updating' }),
+      el('div', { class: 'err', text: state.feedError }), el('div', { class: 'muted', text: 'Retrying every 2 seconds.' })));
+  }
+  if (!state.loaded) { if (!state.feedError) box.append(el('div', { class: 'empty', text: 'Loading alerts…' })); return; }
+  if (state.fires.length === 0) {
+    if (!state.feedError) {
+      box.append(el('div', { class: 'empty' }, el('strong', { text: 'Nothing has fired yet' }),
+        'Alerts appear here within a couple of seconds of a rule firing.'));
+    }
+    return;
+  }
+  const needle = state.filter.trim().toLowerCase();
+  const now = Date.now();
+  let shown = 0;
+  for (const a of state.fires) {
+    if (needle) {
+      const rule = ruleById(a.rule_id);
+      const hay = (a.symbol + ' ' + (rule ? ruleTitle(rule) : a.rule_id)).toLowerCase();
+      if (!hay.includes(needle)) continue;
+    }
+    box.append(fireRow(a, now));
+    shown++;
+  }
+  if (needle && shown === 0) box.append(el('div', { class: 'empty', text: 'No alerts match “' + state.filter.trim() + '”.' }));
+  if (total > state.fires.length) {
+    box.append(el('div', { class: 'empty', text: 'Showing the latest ' + state.fires.length + ' of ' + total + ' alerts.' }));
+  }
+}
+
+// ---------- wiring ----------
+function init() {
+  const hints = el('datalist', { id: 'fieldhints' });
+  for (const hint of FIELD_HINTS) hints.append(el('option', { value: hint }));
+  document.body.append(hints);
+
+  for (const t of TEMPLATES) {
+    $('templates').append(el('button', { type: 'button', text: t.label, onclick: () => applyTemplate(t) }));
+  }
+
+  $('form').addEventListener('submit', (e) => { e.preventDefault(); createRule(); });
+  $('form').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); createRule(); }
+  });
+
+  const symtext = $('symtext');
+  $('chips').addEventListener('mousedown', (e) => { if (e.target === $('chips')) { e.preventDefault(); symtext.focus(); } });
+  symtext.addEventListener('input', () => {
+    if (!/[\s,;]/.test(symtext.value)) return;
+    const parts = symtext.value.split(/[\s,;]+/);
+    const tail = /[\s,;]$/.test(symtext.value) ? '' : parts.pop();
+    symtext.value = tail;
+    addSymbols(parts.join(' '));
+  });
+  symtext.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && symtext.value.trim()) { e.preventDefault(); commitSymbolText(); }
+    if (e.key === 'Backspace' && symtext.value === '' && form.symbols.length) { form.symbols.pop(); renderChips(); }
+  });
+  symtext.addEventListener('blur', commitSymbolText);
+
+  const area = $('json');
+  area.addEventListener('input', onJSONInput);
+  area.addEventListener('blur', () => { if (!form.jsonError) area.value = JSON.stringify(currentCondition(), null, 2); });
+
+  const user = $('user');
+  user.addEventListener('change', () => setUser(user.value));
+  user.addEventListener('keydown', (e) => { if (e.key === 'Enter') { setUser(user.value); user.blur(); } });
+
+  $('reloadrules').addEventListener('click', loadRules);
+  $('filter').addEventListener('input', (e) => { state.filter = e.target.value; renderFeed(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { state.unread = 0; document.title = 'Alert Engine'; pollAlerts(); }
+  });
+
+  renderBuilder();
+  renderChips();
+  renderRules();
+  renderFeed();
+
+  let saved = '';
+  try { saved = localStorage.getItem('alertengine.user') || ''; } catch (_) { /* storage is optional */ }
+  user.value = saved || 'trader-1';
+  setUser(user.value);
+  if (!saved) $('symtext').focus();
+
+  setInterval(pollAlerts, 2000);
+  setInterval(loadRules, 15000);
+}
+init();
+</script>
+</body>
+</html>

@@ -22,6 +22,7 @@ import (
 	tickcontroller "alertengine/app/tick/controller"
 	tickrepository "alertengine/app/tick/repository"
 	tickservice "alertengine/app/tick/service"
+	uicontroller "alertengine/app/ui/controller"
 )
 
 // evalTicksWait is how long POST /eval/ticks waits for the engine to commit.
@@ -68,6 +69,7 @@ func newAPICommand() *cobra.Command {
 			dailycontroller.New(dailyservice.New(rules, marketClient, dailyrepository.New(pool))).Register(router)
 			alertcontroller.New(alertrepository.New(pool)).Register(router)
 			tickcontroller.New(tickservice.New(publisher, tickrepository.New(pool), evalTicksWait), cfg.EvalToken).Register(router)
+			uicontroller.New().Register(router)
 
 			return httpserver.Run(ctx, cfg.HTTPAddr, router, log)
 		},
