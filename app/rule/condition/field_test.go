@@ -110,7 +110,7 @@ func TestNewsRule(t *testing.T) {
 
 	rejected := map[string]string{
 		`{"news":{"contains":"x"}}`: "takes no parameters",
-		`{"news":7}`:                "must be an object",
+		`{"news":7}`:                "must be a JSON object",
 		`{"news":{},"all":[]}`:      "only key",
 		`{"all":[{"news":{}}]}`:     "whole condition",
 		`{"any":[{"left":{"price":{}},"op":"gt","right":{"value":1}},{"news":{}}]}`: "whole condition",
